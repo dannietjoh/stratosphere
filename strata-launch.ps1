@@ -4,7 +4,7 @@ param(
 )
 
 $configDir = 'D:\Strata\config'
-$configPath = if ([System.IO.Path]::IsAbsolutePath($ConfigName)) {
+$configPath = if ([System.IO.Path]::IsPathRooted($ConfigName)) {
     $ConfigName
 } else {
     Join-Path $configDir $ConfigName

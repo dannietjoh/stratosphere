@@ -4,9 +4,9 @@ Repository for launching and managing local Strata model instances.
 
 ## Scripts
 
-| Script | Model | Description |
-|--------|-------|-------------|
-| `q2_0.ps1` | `q2_0` | Launches the `q2_0` model with a 256k context window, LAN access on `192.168.1.11:18080`, GPU 0, and a saved preset named after the model. |
+| Script | Description |
+|--------|-------------|
+| `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a JSON config file passed as an argument. |
 
 ## Usage
 
@@ -14,12 +14,12 @@ Repository for launching and managing local Strata model instances.
 2. Run the script, passing the config file name as an argument:
 
    ```powershell
-   .\q2_0.ps1 q2_0.json
+   .\strata-launch.ps1 q2_0.json
    ```
 
    An absolute path to the config file is also accepted.
 
-The script loads all launch parameters from the config file and invokes:
+The script loads all launch parameters from the config file and invokes, for example:
 
 ```powershell
 strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.11 --port 18080 --api-key <key> --save-preset q2_0 --no-tui --yes --gpu 0
