@@ -22,7 +22,7 @@ Repository for launching and managing local Strata model instances.
 The script loads all launch parameters from the config file and invokes, for example:
 
 ```powershell
-strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.11 --port 18080 --api-key <key> --save-preset q2_0 --no-tui --yes --gpu 0
+strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --port 8080 --api-key <key> --save-preset q2_0 --no-tui --yes --gpu 0
 ```
 
 ### Config file parameters
