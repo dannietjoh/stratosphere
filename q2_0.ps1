@@ -1,28 +1,49 @@
-$model = 'q2_0'
-$apiKeyPath = Join-Path 'D:\Strata\apikeys' $model
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [string] $ConfigName
+)
 
-if (-not (Test-Path -LiteralPath $apiKeyPath -PathType Leaf)) {
-    throw "API key file not found: $apiKeyPath"
+$configDir = 'D:\Strata\config'
+$configPath = if ([System.IO.Path]::IsAbsolutePath($ConfigName)) {
+    $ConfigName
+} else {
+    Join-Path $configDir $ConfigName
 }
 
-$apiKey = (Get-Content -LiteralPath $apiKeyPath -Raw).Trim()
-if ([string]::IsNullOrWhiteSpace($apiKey)) {
-    throw "API key file is empty: $apiKeyPath"
+if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+    throw "Config file not found: $configPath"
+}
+
+$config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+
+foreach ($required in 'model', 'context', 'access', 'listen', 'port', 'apiKey') {
+    if (-not $config.$required) {
+        throw "Config file is missing required parameter: $required"
+    }
 }
 
 $arguments = @(
     'launch',
-    '--model', $model,
-    '--context', '256k',
-    '--access', 'lan',
-    '--listen', '192.168.1.11',
-    '--port', '18080',
-    '--api-key', $apiKey,
-    '--save-preset', $model,
-    '--no-tui',
-    '--yes',
-    '--gpu', '0'
+    '--model', $config.model,
+    '--context', $config.context,
+    '--access', $config.access,
+    '--listen', $config.listen,
+    '--port', $config.port,
+    '--api-key', $config.apiKey
 )
+
+if ($config.savePreset) {
+    $arguments += '--save-preset', $config.savePreset
+}
+if ($config.noTui) {
+    $arguments += '--no-tui'
+}
+if ($config.yes) {
+    $arguments += '--yes'
+}
+if ($null -ne $config.gpu) {
+    $arguments += '--gpu', $config.gpu
+}
 
 & strata @arguments
 if ($LASTEXITCODE -ne 0) {
