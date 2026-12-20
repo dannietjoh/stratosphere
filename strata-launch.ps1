@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
 
 $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
 
-foreach ($required in 'model', 'context', 'access', 'listen', 'port', 'apiKey') {
+foreach ($required in 'model', 'context') {
     if (-not $config.$required) {
         throw "Config file is missing required parameter: $required"
     }
@@ -25,12 +25,25 @@ foreach ($required in 'model', 'context', 'access', 'listen', 'port', 'apiKey') 
 $arguments = @(
     'launch',
     '--model', $config.model,
-    '--context', $config.context,
-    '--access', $config.access,
-    '--listen', $config.listen,
-    '--port', $config.port,
-    '--api-key', $config.apiKey
+    '--context', $config.context
 )
+
+if ($config.access) {
+    $arguments += '--access', $config.access
+}
+if ($config.listen) {
+    $arguments += '--listen', $config.listen
+}
+if ($null -ne $config.port) {
+    $arguments += '--port', $config.port
+}
+if ($config.apiKey) {
+    $arguments += '--api-key', $config.apiKey
+}
+
+if ($config.family) {
+    $arguments += '--family', $config.family
+}
 
 if ($config.savePreset) {
     $arguments += '--save-preset', $config.savePreset
@@ -43,6 +56,13 @@ if ($config.yes) {
 }
 if ($null -ne $config.gpu) {
     $arguments += '--gpu', $config.gpu
+}
+
+# Optionally set environment variables for the launch from the config's "env" object.
+if ($config.env) {
+    foreach ($prop in $config.env.PSObject.Properties) {
+        [System.Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, 'Process')
+    }
 }
 
 & strata @arguments

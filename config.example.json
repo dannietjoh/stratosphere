@@ -8,5 +8,8 @@
   "savePreset": "q2_0",
   "noTui": true,
   "yes": true,
-  "gpu": "0"
+  "gpu": "0",
+  "env": {
+    "EXAMPLE_ENV_VAR": "example-value"
+  }
 }

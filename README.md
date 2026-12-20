@@ -31,16 +31,52 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 |-----------|----------|---------|
 | `model` | Yes | `--model` |
 | `context` | Yes | `--context` |
-| `access` | Yes | `--access` |
-| `listen` | Yes | `--listen` |
-| `port` | Yes | `--port` |
-| `apiKey` | Yes | `--api-key` |
+| `access` | No | `--access` |
+| `listen` | No | `--listen` |
+| `port` | No | `--port` |
+| `apiKey` | No | `--api-key` |
 | `savePreset` | No | `--save-preset` |
 | `noTui` | No | `--no-tui` |
 | `yes` | No | `--yes` |
 | `gpu` | No | `--gpu` |
+| `env` | No | Environment variables to set before launch (see below) |
+
+### Environment variables
+
+The optional `env` parameter is a JSON object whose keys are environment variable names and whose values are the values to set. They are applied to the `strata` process before it starts:
+
+```json
+{
+  "env": {
+    "EXAMPLE_ENV_VAR": "example-value"
+  }
+}
+```
+
+## Tests
+
+A Pester suite (`tests\strata-launch.tests.ps1`) covers `strata-launch.ps1`:
+script syntax, config validation, the arguments passed to `strata`, and the
+`env` environment-variable handling. The real `strata` CLI is stubbed out, so
+the tests run anywhere PowerShell and Pester are installed — no model server
+needed.
+
+Run them with:
+
+```powershell
+.\tests\run-tests.ps1
+```
+
+The runner executes every `*.tests.ps1` under `tests\` and exits non-zero if
+anything fails, so it drops straight into CI or a pre-commit hook. To run the
+suite directly with Pester:
+
+```powershell
+Invoke-Pester .\tests\strata-launch.tests.ps1
+```
 
 ## Notes
 
 - API keys are never committed; key files and common secret patterns are excluded via `.gitignore`.
 - The `strata` CLI must be installed and available on the `PATH`.
+- The test suite is written against Pester 3.x (the version available here); Pester 5+ uses a different assertion syntax and would need the tests updated.
