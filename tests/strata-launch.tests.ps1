@@ -156,6 +156,24 @@ Describe 'strata-launch.ps1' {
             $args | Should Match '--gpu 0'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
+
+        It 'suppresses --no-tui when -Console is passed even if noTui is set' {
+            $config = Get-FullConfig
+            $config['noTui'] = $true
+            $path = New-TestConfig $config
+            & $scriptPath $path -Console
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--no-tui'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'accepts -Console when the config has no noTui setting' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            { & $scriptPath $path -Console } | Should Not Throw
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--no-tui'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
     }
 
     Context 'Environment variables from config' {

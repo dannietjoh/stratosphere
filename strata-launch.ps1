@@ -1,6 +1,9 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [string] $ConfigName
+    [string] $ConfigName,
+
+    # Force noTui off (launch with the console/TUI) regardless of the config.
+    [switch] $Console
 )
 
 $configDir = 'D:\Strata\config'
@@ -40,15 +43,13 @@ if ($null -ne $config.port) {
 if ($config.apiKey) {
     $arguments += '--api-key', $config.apiKey
 }
-
 if ($config.family) {
     $arguments += '--family', $config.family
 }
-
 if ($config.savePreset) {
     $arguments += '--save-preset', $config.savePreset
 }
-if ($config.noTui) {
+if ($config.noTui -and -not $Console) {
     $arguments += '--no-tui'
 }
 if ($config.yes) {

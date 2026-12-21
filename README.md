@@ -19,6 +19,13 @@ Repository for launching and managing local Strata model instances.
 
    An absolute path to the config file is also accepted.
 
+   An optional `-Console` switch can be passed to force `noTui` off — i.e., run
+   with the TUI even when the config sets `noTui` to true:
+
+   ```powershell
+   .\strata-launch.ps1 q2_0.json -Console
+   ```
+
 The script loads all launch parameters from the config file and invokes, for example:
 
 ```powershell
