@@ -29,7 +29,7 @@ Repository for launching and managing local Strata model instances.
 The script loads all launch parameters from the config file and invokes, for example:
 
 ```powershell
-strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --port 8080 --api-key <key> --save-preset q2_0 --no-tui --yes --gpu 0
+strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --port 8080 --api-key-env STRATA_API_KEY --save-preset q2_0 --no-tui --yes --gpu 0
 ```
 
 ### Config file parameters
@@ -42,7 +42,8 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 | `access` | No | `--access` |
 | `listen` | No | `--listen` |
 | `port` | No | `--port` |
-| `apiKey` | No | `--api-key` |
+| `apiKey` | No | Exports the key as the `STRATA_API_KEY` environment variable and passes `--api-key-env STRATA_API_KEY` |
+| `apiKeyEnv` | No | `--api-key-env <name>` — reads the key from this environment variable |
 | `savePreset` | No | `--save-preset` |
 | `noTui` | No | `--no-tui` |
 | `yes` | No | `--yes` |
@@ -56,6 +57,29 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 | `spec-min-p` | No | `--set spec-min-p=…` |
 | `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
+
+### API keys
+
+The key is never passed on the command line (command lines are readable by every
+process on the machine); it is handed to `strata launch` via `--api-key-env`.
+Two config options are supported:
+
+- `apiKey`: the key value itself. The script exports it as the `STRATA_API_KEY`
+  environment variable for the launch and passes `--api-key-env STRATA_API_KEY`.
+  The key still lives in the config file.
+- `apiKeyEnv`: the *name* of an environment variable that already holds the key.
+  The script passes `--api-key-env <name>` and the key never touches the config
+  file. This is the recommended option — set a user or machine variable once:
+
+  ```powershell
+  [Environment]::SetEnvironmentVariable('STRATA_API_KEY', 'sk-strata-...', 'User')
+  ```
+
+  ```json
+  { "apiKeyEnv": "STRATA_API_KEY" }
+  ```
+
+When both are set, `apiKeyEnv` wins.
 
 ### Engine settings
 
@@ -111,6 +135,6 @@ Invoke-Pester .\tests\strata-launch.tests.ps1
 
 ## Notes
 
-- API keys are never committed; key files and common secret patterns are excluded via `.gitignore`.
+- API keys are never committed; key files and common secret patterns are excluded via `.gitignore`. Keys are also never passed on the launch command line (see [API keys](#api-keys)).
 - The `strata` CLI must be installed and available on the `PATH`.
 - The test suite is written against Pester 3.x (the version available here); Pester 5+ uses a different assertion syntax and would need the tests updated.

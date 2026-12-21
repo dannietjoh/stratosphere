@@ -126,7 +126,10 @@ Describe 'strata-launch.ps1' {
             $args | Should Match '--access lan'
             $args | Should Match '--listen 192.168.1.23'
             $args | Should Match '--port 8080'
-            $args | Should Match '--api-key test-key'
+            $args | Should Match '--api-key-env STRATA_API_KEY'
+            $args | Should Not Match 'test-key'
+            [System.Environment]::GetEnvironmentVariable('STRATA_API_KEY', 'Process') | Should Be 'test-key'
+            [System.Environment]::SetEnvironmentVariable('STRATA_API_KEY', $null, 'Process')
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
 
@@ -172,6 +175,49 @@ Describe 'strata-launch.ps1' {
             { & $scriptPath $path -Console } | Should Not Throw
             $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
             $args | Should Not Match '--no-tui'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Context 'API key handling' {
+
+        # Other tests use configs with apiKey, which export STRATA_API_KEY into
+        # the process environment; start and end each test from a clean slate.
+        BeforeEach {
+            [System.Environment]::SetEnvironmentVariable('STRATA_API_KEY', $null, 'Process')
+        }
+
+        AfterEach {
+            [System.Environment]::SetEnvironmentVariable('STRATA_API_KEY', $null, 'Process')
+        }
+
+        It 'passes --api-key-env with the named variable when apiKeyEnv is set' {
+            $config = Get-MinimalConfig
+            $config['apiKeyEnv'] = 'MY_STRATA_KEY'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--api-key-env MY_STRATA_KEY'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'prefers apiKeyEnv over apiKey when both are set' {
+            $config = Get-FullConfig
+            $config['apiKeyEnv'] = 'MY_STRATA_KEY'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--api-key-env MY_STRATA_KEY'
+            $args | Should Not Match 'test-key'
+            [System.Environment]::GetEnvironmentVariable('STRATA_API_KEY', 'Process') | Should Be $null
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'omits key flags when neither apiKey nor apiKeyEnv is set' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--api-key'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }

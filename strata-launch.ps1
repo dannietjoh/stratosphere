@@ -40,8 +40,16 @@ if ($config.listen) {
 if ($null -ne $config.port) {
     $arguments += '--port', $config.port
 }
-if ($config.apiKey) {
-    $arguments += '--api-key', $config.apiKey
+# API key: handed to strata via --api-key-env so the key never appears in the
+# process command line (which is readable by every process on the machine).
+# `apiKeyEnv` names an environment variable that already holds the key (e.g. a
+# user or machine variable); `apiKey` holds the key itself and is exported as
+# STRATA_API_KEY for this launch. apiKeyEnv wins when both are set.
+if ($config.apiKeyEnv) {
+    $arguments += '--api-key-env', $config.apiKeyEnv
+} elseif ($config.apiKey) {
+    [System.Environment]::SetEnvironmentVariable('STRATA_API_KEY', [string]$config.apiKey, 'Process')
+    $arguments += '--api-key-env', 'STRATA_API_KEY'
 }
 if ($config.family) {
     $arguments += '--family', $config.family
