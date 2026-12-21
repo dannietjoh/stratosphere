@@ -1,0 +1,2 @@
+# Keep shell scripts LF-ended so they run unmodified on Linux/macOS/WSL.
+*.sh text eol=lf

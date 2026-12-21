@@ -7,6 +7,7 @@ Repository for launching and managing local Strata model instances.
 | Script | Description |
 |--------|-------------|
 | `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a JSON config file passed as an argument. |
+| `strata-launch.sh` | Bash equivalent of `strata-launch.ps1` for Linux, macOS and WSL. |
 
 ## Usage
 
@@ -31,6 +32,22 @@ The script loads all launch parameters from the config file and invokes, for exa
 ```powershell
 strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --port 8080 --api-key-env STRATA_API_KEY --save-preset q2_0 --no-tui --yes --gpu 0
 ```
+
+### Bash launcher (Linux, macOS, WSL)
+
+`strata-launch.sh` mirrors `strata-launch.ps1` field for field and reads the same
+config files. It requires `bash`, `python3` (for JSON parsing — the same
+dependency Strata itself has) and the `strata` CLI on the `PATH`:
+
+```bash
+./strata-launch.sh q2_0.json              # resolved against $STRATA_CONFIG_DIR
+./strata-launch.sh /path/to/config.json --console
+```
+
+Relative config names resolve against `$STRATA_CONFIG_DIR`, which defaults to
+`~/.config/strata` — set it to point at your config directory (for example the
+`D:\Strata\config` folder when running from WSL). `--console` is the equivalent
+of PowerShell's `-Console` and forces `noTui` off.
 
 ### Config file parameters
 
@@ -131,6 +148,15 @@ suite directly with Pester:
 
 ```powershell
 Invoke-Pester .\tests\strata-launch.tests.ps1
+```
+
+The bash equivalent (`tests\strata-launch.tests.sh`) covers `strata-launch.sh`
+with the same stubbed-CLI approach, plus bash-specific checks (config-dir
+resolution, CLI surface, exit-code propagation). It needs no test framework —
+just bash and python3 — and runs under WSL, Linux or macOS:
+
+```bash
+bash tests/run-tests.sh
 ```
 
 ## Notes
