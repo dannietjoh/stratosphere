@@ -58,6 +58,21 @@ if ($config.yes) {
 if ($null -ne $config.gpu) {
     $arguments += '--gpu', $config.gpu
 }
+if ($config.kv) {
+    $arguments += '--kv', $config.kv
+}
+if ($config.mtp) {
+    $arguments += '--mtp', $config.mtp
+}
+
+# Advanced engine settings: handed to the engine through the CLI's --set KEY=VALUE
+# passthrough. Only passed when the key is present in the config.
+foreach ($key in 'kv-resident', 'expert-cache', 'prefill', 'spec', 'spec-min-p', 'vram-reserve-mib') {
+    $value = $config.$key
+    if ($null -ne $value -and "$value" -ne '') {
+        $arguments += '--set', "$key=$value"
+    }
+}
 
 # Optionally set environment variables for the launch from the config's "env" object.
 if ($config.env) {

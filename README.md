@@ -38,6 +38,7 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 |-----------|----------|---------|
 | `model` | Yes | `--model` |
 | `context` | Yes | `--context` |
+| `family` | No | `--family` |
 | `access` | No | `--access` |
 | `listen` | No | `--listen` |
 | `port` | No | `--port` |
@@ -46,7 +47,33 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 | `noTui` | No | `--no-tui` |
 | `yes` | No | `--yes` |
 | `gpu` | No | `--gpu` |
+| `kv` | No | `--kv` (KV format, e.g. `int8`, `q4_0`, `fp16`) |
+| `mtp` | No | `--mtp` (`on`, `off` or `auto`) |
+| `kv-resident` | No | `--set kv-resident=…` |
+| `expert-cache` | No | `--set expert-cache=…` |
+| `prefill` | No | `--set prefill=…` |
+| `spec` | No | `--set spec=…` |
+| `spec-min-p` | No | `--set spec-min-p=…` |
+| `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
+
+### Engine settings
+
+`kv-resident`, `expert-cache`, `prefill`, `spec`, `spec-min-p` and
+`vram-reserve-mib` are advanced engine settings. They are handed to the engine
+through the CLI's `--set KEY=VALUE` passthrough (e.g. `spec` becomes
+`--set spec=2`). Each is optional and only passed when present in the config:
+
+```json
+{
+  "kv-resident": 32768,
+  "expert-cache": "auto",
+  "prefill": "auto",
+  "spec": 2,
+  "spec-min-p": 0.5,
+  "vram-reserve-mib": 1024
+}
+```
 
 ### Environment variables
 

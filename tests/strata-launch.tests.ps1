@@ -176,6 +176,70 @@ Describe 'strata-launch.ps1' {
         }
     }
 
+    Context 'Engine and model options' {
+
+        It 'passes kv and mtp when present' {
+            $config = Get-FullConfig
+            $config['kv'] = 'int8'
+            $config['mtp'] = 'on'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--kv int8'
+            $args | Should Match '--mtp on'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'omits kv and mtp when absent' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--kv'
+            $args | Should Not Match '--mtp'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'passes engine settings through --set when present' {
+            $config = Get-MinimalConfig
+            $config['kv-resident'] = 32768
+            $config['expert-cache'] = 'auto'
+            $config['prefill'] = 'auto'
+            $config['spec'] = 2
+            $config['spec-min-p'] = 0.5
+            $config['vram-reserve-mib'] = 1024
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--set kv-resident=32768'
+            $args | Should Match '--set expert-cache=auto'
+            $args | Should Match '--set prefill=auto'
+            $args | Should Match '--set spec=2'
+            $args | Should Match '--set spec-min-p=0.5'
+            $args | Should Match '--set vram-reserve-mib=1024'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'omits engine settings when absent' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--set'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'passes only the engine settings that are present' {
+            $config = Get-MinimalConfig
+            $config['spec'] = 2
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--set spec=2'
+            $args | Should Not Match '--set prefill'
+            $args | Should Not Match '--set expert-cache'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     Context 'Environment variables from config' {
 
         AfterEach {

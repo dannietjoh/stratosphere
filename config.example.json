@@ -1,6 +1,7 @@
 {
   "model": "q2_0",
   "context": "256k",
+  "family": "qwen",
   "access": "lan",
   "listen": "192.168.1.23",
   "port": 8080,
@@ -9,6 +10,14 @@
   "noTui": true,
   "yes": true,
   "gpu": "0",
+  "kv": "int8",
+  "mtp": "on",
+  "kv-resident": 32768,
+  "expert-cache": "auto",
+  "prefill": "auto",
+  "spec": 2,
+  "spec-min-p": 0.5,
+  "vram-reserve-mib": 1024,
   "env": {
     "EXAMPLE_ENV_VAR": "example-value"
   }
