@@ -420,6 +420,206 @@ else
     bad 'fails when no GPU source is available' "rc=$RC stderr=$(stderr_text)"
 fi
 
+# --- Context: Engine package switching ----------------------------------------
+
+printf ' Context: Engine package switching\n'
+
+# A sandbox with its own components and park directories plus a strata-device
+# stub listing two cards (index 0 = gfx1030, index 1 = gfx1100), mirroring a
+# two-generation AMD machine.
+SWAP_ROOT="$TEST_TMP/engine-swap"
+SWAP_COMPONENTS="$SWAP_ROOT/components"
+SWAP_PARK="$SWAP_ROOT/parked"
+mkdir -p "$SWAP_ROOT"
+cat >"$SWAP_ROOT/strata-device" <<'DEVICE'
+#!/usr/bin/env bash
+echo "device 0: AMD Radeon RX 6950 XT"
+echo "  arch gfx1030, 16.0 GiB, wave32"
+echo "device 1: AMD Radeon RX 7900 XTX"
+echo "  arch gfx1100, 24.0 GiB, wave32"
+exit 0
+DEVICE
+chmod +x "$SWAP_ROOT/strata-device"
+export STRATA_DEVICE_EXE="$SWAP_ROOT/strata-device"
+export STRATA_COMPONENTS_DIR="$SWAP_COMPONENTS"
+export STRATA_ENGINE_PARK_DIR="$SWAP_PARK"
+
+# reset_swap — empty engine and park directories for the next test.
+reset_swap() {
+    rm -rf "$SWAP_COMPONENTS" "$SWAP_PARK"
+    mkdir -p "$SWAP_COMPONENTS/engine" "$SWAP_PARK"
+}
+
+# new_test_package <parent-dir> <name> <archs-space-separated> [payload]
+# Creates a fake engine package: metadata declaring the architectures plus a
+# payload file.
+new_test_package() {
+    local parent="$1" name="$2" archs="$3" payload="${4:-payload}"
+    local dir="$parent/$name"
+    mkdir -p "$dir"
+    printf '{"archs": %s}' "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1].split()))' "$archs")" >"$dir/engine-component.json"
+    printf '%s' "$payload" >"$dir/payload.txt"
+}
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+config='{"model":"q2_0","context":"256k","gpu":"1"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'installed-cover exits 0' "$RC" '0'
+assert_contains 'installed-cover passes --gpu' "$(stub_args)" '--gpu 1'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_PARK/0.0.9-test-rdna3" ]]; then
+    ok 'installed-cover leaves the packages in place'
+else
+    bad 'installed-cover leaves the packages in place' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'parked-cover exits 0' "$RC" '0'
+assert_contains 'parked-cover passes --gpu' "$(stub_args)" '--gpu 0'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && -d "$SWAP_PARK/0.0.9-test-rdna3" ]]; then
+    ok 'parked-cover swaps the packages'
+else
+    bad 'parked-cover swaps the packages' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"1"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'two-installed exits 0' "$RC" '0'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && -d "$SWAP_PARK/0.0.9-test-rdna2" ]]; then
+    ok 'two-installed parks the package that does not cover'
+else
+    bad 'two-installed parks the package that does not cover' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'identical-duplicate exits 0' "$RC" '0'
+park_dirs="$(find "$SWAP_PARK" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && -d "$SWAP_PARK/0.0.9-test-rdna3" && "$park_dirs" -eq 1 ]]; then
+    ok 'identical-duplicate replaces the same-named parked copy'
+else
+    bad 'identical-duplicate replaces the same-named parked copy' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna3' 'gfx1100 gfx1101' 'different'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"different package named"* ]]; then
+    ok 'different-duplicate refuses the move'
+    assert_not_contains 'different-duplicate does not launch' "$(stub_args)" 'launch'
+    if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" ]]; then
+        ok 'different-duplicate leaves the installed package alone'
+    else
+        bad 'different-duplicate leaves the installed package alone' "engine: $(ls "$SWAP_COMPONENTS/engine")"
+    fi
+else
+    bad 'different-duplicate refuses the move' "rc=$RC stderr=$(stderr_text)"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"no engine package covers"* ]] && [[ "$(stderr_text)" == *"hip-rdna2"* ]]; then
+    ok 'nothing-covers fails with guidance'
+    assert_not_contains 'nothing-covers does not launch' "$(stub_args)" 'launch'
+else
+    bad 'nothing-covers fails with guidance' "rc=$RC stderr=$(stderr_text)"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path" --no-engine-swap
+assert_eq 'no-engine-swap exits 0' "$RC" '0'
+assert_contains 'no-engine-swap passes --gpu' "$(stub_args)" '--gpu 0'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
+    ok 'no-engine-swap does not move anything'
+else
+    bad 'no-engine-swap does not move anything' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path" --dry-run
+assert_eq 'dry-run exits 0' "$RC" '0'
+assert_not_contains 'dry-run does not launch' "$(stub_args)" 'launch'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
+    ok 'dry-run does not move anything'
+else
+    bad 'dry-run does not move anything' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+reset_swap
+mkdir -p "$SWAP_COMPONENTS/engine/0.0.9-test-unknown"
+printf 'payload' >"$SWAP_COMPONENTS/engine/0.0.9-test-unknown/payload.txt"
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'unknown-archs exits 0' "$RC" '0'
+assert_contains 'unknown-archs passes --gpu' "$(stub_args)" '--gpu 0'
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-unknown" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
+    ok 'unknown-archs skips the check and moves nothing'
+else
+    bad 'unknown-archs skips the check and moves nothing' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+# A process whose executable lives inside the package blocks the move
+# (checked via /proc; skipped on systems without it, e.g. macOS).
+if [[ -d /proc ]]; then
+    reset_swap
+    new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+    new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+    cp "$(command -v sleep)" "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3/busy-sleep"
+    "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3/busy-sleep" 60 &
+    busy_pid=$!
+    sleep 0.3
+    config='{"model":"q2_0","context":"256k","gpu":"0"}'
+    path="$(new_config "$config")"
+    run_launcher "$path"
+    if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"running from it"* ]]; then
+        ok 'in-use refuses the move'
+        assert_not_contains 'in-use does not launch' "$(stub_args)" 'launch'
+        if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
+            ok 'in-use leaves the packages in place'
+        else
+            bad 'in-use leaves the packages in place' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+        fi
+    else
+        bad 'in-use refuses the move' "rc=$RC stderr=$(stderr_text)"
+    fi
+    kill "$busy_pid" 2>/dev/null
+    wait "$busy_pid" 2>/dev/null
+else
+    printf '  [skip] in-use refuses the move (no /proc on this system)\n'
+fi
+
 # --- Context: CLI surface ---------------------------------------------------
 
 printf ' Context: CLI surface\n'
