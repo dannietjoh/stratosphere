@@ -48,11 +48,16 @@ Describe 'strata-launch.ps1' {
 
     BeforeAll {
         # Install a `strata` stub for the duration of the suite. It records the
-        # arguments it was invoked with to a file and reports success.
+        # arguments it was invoked with to a file and reports success. When the
+        # suite asks for it (STRATA_STUB_STATUS_DEVICES), a `status` call also
+        # answers with a canned `--json` snapshot, for the GPU-name fallback.
         $script:stubArgsFile = Join-Path $env:TEMP ('strata-stub-args-' + [guid]::NewGuid().ToString() + '.txt')
         function global:strata {
             param([Parameter(ValueFromRemainingArguments = $true)]$rest)
             $rest -join ' ' | Set-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE
+            if ($rest.Count -ge 1 -and $rest[0] -eq 'status' -and $env:STRATA_STUB_STATUS_DEVICES) {
+                Write-Output $env:STRATA_STUB_STATUS_DEVICES
+            }
             $global:LASTEXITCODE = 0
         }
         $env:STRATA_STUB_ARGS_FILE = $script:stubArgsFile
@@ -61,6 +66,7 @@ Describe 'strata-launch.ps1' {
     AfterAll {
         Remove-Item Function:\strata -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_ARGS_FILE -ErrorAction SilentlyContinue
+        Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:stubArgsFile -Force -ErrorAction SilentlyContinue
     }
 
@@ -312,6 +318,136 @@ Describe 'strata-launch.ps1' {
             { & $scriptPath $path } | Should Not Throw
             [System.Environment]::GetEnvironmentVariable('STRATA_TEST_VAR_A', 'Process') | Should Be $null
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Context 'GPU selection' {
+
+        BeforeAll {
+            # A fake engine package whose strata-device stub lists two cards,
+            # numbered the way the HIP runtime numbers them. The stub is a
+            # .cmd (a real .exe cannot be produced in a test), so the tests
+            # point the launcher's STRATA_DEVICE_EXE escape hatch at it; the
+            # paths are bridged through environment variables so every test
+            # and the AfterAll can find them regardless of scope.
+            $script:fakeComponents = Join-Path $env:TEMP ('strata-components-' + [guid]::NewGuid().ToString())
+            $engineDir = Join-Path $script:fakeComponents 'engine\0.0.9-test'
+            New-Item -ItemType Directory -Path $engineDir -Force | Out-Null
+            @(
+                '@echo device 0: AMD Radeon RX 6950 XT'
+                '@echo   arch gfx1030, 16.0 GiB, wave32'
+                '@echo device 1: AMD Radeon RX 7900 XTX'
+                '@echo   arch gfx1100, 24.0 GiB, wave32'
+                '@exit /b 0'
+            ) | Set-Content -LiteralPath (Join-Path $engineDir 'strata-device.cmd')
+            $env:STRATA_TEST_COMPONENTS = $script:fakeComponents
+            $env:STRATA_TEST_DEVICE = (Join-Path $engineDir 'strata-device.cmd')
+            $env:STRATA_COMPONENTS_DIR = $script:fakeComponents
+        }
+
+        AfterAll {
+            Remove-Item -Recurse -Force $env:STRATA_TEST_COMPONENTS -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_COMPONENTS_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_TEST_COMPONENTS -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_TEST_DEVICE -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+        }
+
+        It 'passes card numbers and lists straight through' {
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            $config = Get-MinimalConfig
+            $config['gpu'] = '0,1'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--gpu 0,1'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'resolves a GPU name to the card number strata-device reports' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_DEVICE
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'AMD Radeon RX 6950 XT'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--gpu 0'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'resolves a GPU name case-insensitively' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_DEVICE
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'amd radeon rx 6950 xt'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--gpu 0'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'resolves a unique partial GPU name' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_DEVICE
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'RX 7900 XTX'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--gpu 1'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'fails when the GPU name matches no card' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_DEVICE
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'NVIDIA RTX 4090'
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            { & $scriptPath $path } | Should Throw
+            Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'fails when the GPU name matches more than one card' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_DEVICE
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'AMD Radeon RX'
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            { & $scriptPath $path } | Should Throw
+            Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'falls back to strata status when no engine package is installed' {
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            $env:STRATA_COMPONENTS_DIR = Join-Path $env:TEMP ('strata-no-components-' + [guid]::NewGuid().ToString())
+            $env:STRATA_STUB_STATUS_DEVICES = '{"snapshot":{"devices":[{"index":0,"name":"AMD Radeon RX 6950 XT"},{"index":1,"name":"AMD Radeon RX 7900 XTX"}]}}'
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'AMD Radeon RX 7900 XTX'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--gpu 1'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            $env:STRATA_COMPONENTS_DIR = $env:STRATA_TEST_COMPONENTS
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+        }
+
+        It 'fails when no GPU source is available' {
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            $env:STRATA_COMPONENTS_DIR = Join-Path $env:TEMP ('strata-no-components-' + [guid]::NewGuid().ToString())
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+            $config = Get-MinimalConfig
+            $config['gpu'] = 'AMD Radeon RX 6950 XT'
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            { & $scriptPath $path } | Should Throw
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match 'launch'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            $env:STRATA_COMPONENTS_DIR = $env:STRATA_TEST_COMPONENTS
         }
     }
 }

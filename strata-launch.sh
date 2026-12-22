@@ -37,8 +37,14 @@ Options:
   -h, --help    Show this help and exit.
 
 Environment:
-  STRATA_CONFIG_DIR   Directory that relative config names are resolved
-                      against.
+  STRATA_CONFIG_DIR       Directory that relative config names are resolved
+                          against.
+  STRATA_COMPONENTS_DIR   Directory that Strata's engine packages live in;
+                          used to look up GPU names (default:
+                          ~/.local/share/strata/components, honouring
+                          XDG_DATA_HOME).
+  STRATA_DEVICE_EXE       Path to the strata-device helper to run directly,
+                          bypassing the engine-package search (GPU names).
 
 Requires: bash 3.2+, python3 (JSON parsing), strata on PATH.
 USAGE
@@ -167,6 +173,170 @@ env_names() {
     awk -F '\t' '$1 == "ENV" { print $2 }' <<<"$parsed"
 }
 
+# --- GPU name resolution ------------------------------------------------------
+# "gpu" accepts card numbers ("0" or "0,1" — passed straight through) or a GPU
+# name as it is called in the OS (e.g. "AMD Radeon RX 6950 XT"), which is
+# resolved to the card number the Strata runtime numbers cards with. The
+# lookup runs the installed engine package's strata-device helper, which lists
+# every GPU numbered the way the HIP/CUDA runtime numbers them — the same
+# numbering --gpu expects; a running server's `strata status --json` is the
+# fallback when no engine package is found. STRATA_COMPONENTS_DIR overrides
+# where engine packages are looked for (the same variable Strata itself uses).
+
+strata_components_dir() {
+    if [[ -n "${STRATA_COMPONENTS_DIR:-}" ]]; then
+        printf '%s' "$STRATA_COMPONENTS_DIR"
+    else
+        printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/strata/components"
+    fi
+}
+
+version_newer() { # true when $1 is newer than $2 (dot-separated numbers)
+    local a=(${1//./ }) b=(${2//./ })
+    local i x y
+    for ((i = 0; i < ${#a[@]} || i < ${#b[@]}; i++)); do
+        x="${a[$i]:-0}"
+        y="${b[$i]:-0}"
+        if ((10#$x > 10#$y)); then return 0; fi
+        if ((10#$x < 10#$y)); then return 1; fi
+    done
+    return 1
+}
+
+find_strata_device() { # echoes the newest installed strata-device helper
+    local components_dir dir candidate folder_ver best="" best_ver=""
+    # An explicit STRATA_DEVICE_EXE wins (escape hatch for unusual setups).
+    if [[ -n "${STRATA_DEVICE_EXE:-}" && -x "${STRATA_DEVICE_EXE:-}" ]]; then
+        printf '%s' "$STRATA_DEVICE_EXE"
+        return 0
+    fi
+    components_dir="$(strata_components_dir)"
+    [[ -d "$components_dir" ]] || return 1
+    # Standard engine packages first, then shape engines; newest version wins.
+    for dir in "$components_dir"/engine/*/ "$components_dir"/shapes/*/engine/*/; do
+        [[ -d "$dir" ]] || continue
+        candidate="${dir}strata-device"
+        [[ -x "$candidate" ]] || continue
+        folder_ver="$(basename "$dir")"
+        folder_ver="${folder_ver%%-*}"
+        [[ "$folder_ver" =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+        if [[ -z "$best_ver" ]] || version_newer "$folder_ver" "$best_ver"; then
+            best="$candidate"
+            best_ver="$folder_ver"
+        fi
+    done
+    [[ -n "$best" ]] || return 1
+    printf '%s' "$best"
+}
+
+list_strata_devices() { # echoes "index<TAB>name" lines for every GPU
+    local out
+    out="$("$1" --list-devices 2>/dev/null)" || return 1
+    printf '%s\n' "$out" | awk '
+        /^device [0-9]+:/ {
+            line = $0
+            sub(/^device[ ]+/, "", line)
+            idx = line
+            sub(/:.*$/, "", idx)
+            name = line
+            sub(/^[0-9]+:[ ]*/, "", name)
+            if (name != "") { printf "%s\t%s\n", idx, name }
+        }
+    '
+}
+
+status_strata_devices() { # same output, from a running server's status snapshot
+    strata status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+devices = data.get("devices")
+if devices is None:
+    devices = (data.get("snapshot") or {}).get("devices") or []
+for device in devices:
+    if isinstance(device, dict) and device.get("name") is not None and "index" in device:
+        print("%s\t%s" % (device["index"], device["name"]))
+'
+}
+
+match_gpu_name() { # match_gpu_name <device-list> <requested-name>
+    # Echoes the matching card index: 0 = found, 1 = no match, 2 = ambiguous.
+    printf '%s\n' "$1" | awk -F '\t' -v want="$2" '
+        function norm(s) {
+            gsub(/[ \t]+/, " ", s)
+            sub(/^ +/, "", s)
+            sub(/ +$/, "", s)
+            return tolower(s)
+        }
+        BEGIN { want = norm(want); n = 0 }
+        {
+            idx[n] = $1
+            name[n] = $2
+            norm_name[n] = norm($2)
+            n++
+        }
+        END {
+            if (want == "") { exit 1 }
+            for (i = 0; i < n; i++) {
+                if (norm_name[i] == want) { print idx[i]; exit 0 }
+            }
+            hit = -1
+            for (i = 0; i < n; i++) {
+                if (index(norm_name[i], want) > 0) {
+                    if (hit >= 0) { exit 2 }
+                    hit = i
+                }
+            }
+            if (hit >= 0) { print idx[hit]; exit 0 }
+            exit 1
+        }
+    '
+}
+
+resolve_gpu_selection() { # resolves the config's gpu value for --gpu
+    local value="$1" trimmed devices device_exe match rc
+    # Trim surrounding whitespace (bash-3.2-safe).
+    trimmed="${value#"${value%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    # A card number or list of card numbers passes straight through — the
+    # historical behaviour.
+    if [[ "$trimmed" =~ ^[0-9]+([[:space:]]*,[[:space:]]*[0-9]+)*$ ]]; then
+        printf '%s' "${trimmed//[[:space:]]/}"
+        return 0
+    fi
+    devices=""
+    device_exe="$(find_strata_device)" || device_exe=""
+    if [[ -n "$device_exe" ]]; then
+        devices="$(list_strata_devices "$device_exe")" || devices=""
+    fi
+    if [[ -z "$devices" ]]; then
+        # Fallback: ask a running server for its device snapshot.
+        devices="$(status_strata_devices)" || devices=""
+    fi
+    if [[ -z "$devices" ]]; then
+        echo "Could not look up GPU name '$trimmed': no GPU list is available." >&2
+        echo "Install a Strata engine (it ships strata-device) or start a Strata" >&2
+        echo 'instance first, or set "gpu" to a card number instead of a name.' >&2
+        return 1
+    fi
+    rc=0
+    match="$(match_gpu_name "$devices" "$trimmed")" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        printf '%s' "$match"
+        return 0
+    fi
+    if [[ $rc -eq 2 ]]; then
+        echo "GPU name '$trimmed' matches more than one card; use the exact name:" >&2
+    else
+        echo "GPU name '$trimmed' did not match any card Strata can see:" >&2
+    fi
+    printf '%s\n' "$devices" | awk -F '\t' '{ printf "  %s = %s\n", $1, $2 }' >&2
+    echo 'Set "gpu" to one of these names or to a card number.' >&2
+    return 1
+}
+
 for required in model context; do
     if [[ -z "$(cfg_get "$required")" ]]; then
         echo "Config file is missing required parameter: $required" >&2
@@ -220,6 +390,9 @@ if [[ "$(cfg_get yes)" == "true" ]]; then
 fi
 gpu="$(cfg_get gpu)"
 if [[ -n "$gpu" ]]; then
+    if ! gpu="$(resolve_gpu_selection "$gpu")"; then
+        exit 1
+    fi
     arguments+=(--gpu "$gpu")
 fi
 kv="$(cfg_get kv)"

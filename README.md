@@ -64,7 +64,7 @@ of PowerShell's `-Console` and forces `noTui` off.
 | `savePreset` | No | `--save-preset` |
 | `noTui` | No | `--no-tui` |
 | `yes` | No | `--yes` |
-| `gpu` | No | `--gpu` |
+| `gpu` | No | `--gpu` — a card number (`"0"`, `"0,1"`) or a GPU name (see [GPU selection](#gpu-selection)) |
 | `kv` | No | `--kv` (KV format, e.g. `int8`, `q4_0`, `fp16`) |
 | `mtp` | No | `--mtp` (`on`, `off` or `auto`) |
 | `kv-resident` | No | `--set kv-resident=…` |
@@ -74,6 +74,32 @@ of PowerShell's `-Console` and forces `noTui` off.
 | `spec-min-p` | No | `--set spec-min-p=…` |
 | `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
+
+### GPU selection
+
+`gpu` accepts either card numbers or a GPU name as it is called in the OS:
+
+```json
+{ "gpu": "0" }
+{ "gpu": "0,1" }
+{ "gpu": "AMD Radeon RX 6950 XT" }
+```
+
+Card numbers (and lists of them) are passed to `--gpu` unchanged. A name is
+resolved to the card number the Strata runtime numbers cards with, so configs
+keep working on machines with different or multiple GPUs. The lookup runs the
+installed engine package's `strata-device --list-devices` helper, which lists
+every GPU numbered the way the HIP/CUDA runtime numbers them — the same
+numbering `--gpu` expects — and works whether or not a Strata instance is
+running. When no engine package is found, a running instance is asked instead
+(`strata status --json`). Two environment variables override the lookup:
+`STRATA_COMPONENTS_DIR` (where engine packages are looked for — the same
+variable Strata itself uses) and `STRATA_DEVICE_EXE` (the helper to run
+directly).
+
+Names are matched case-insensitively; a unique partial name (`"RX 6950 XT"`)
+also resolves. When the name matches no card — or more than one — the launcher
+fails and lists the cards it can see rather than guessing.
 
 ### API keys
 

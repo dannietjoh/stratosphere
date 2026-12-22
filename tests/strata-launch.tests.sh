@@ -36,6 +36,9 @@ STUB_ENV="$TEST_TMP/stub-env.txt"
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/configdir"
 cat >"$TEST_TMP/bin/strata" <<'STUB'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "status" && -n "${STRATA_STUB_STATUS_JSON:-}" ]]; then
+    printf '%s' "$STRATA_STUB_STATUS_JSON"
+fi
 printf '%s ' "$*" >"$STRATA_STUB_ARGS_FILE"
 env >"$STRATA_STUB_ENV_FILE"
 exit "${STRATA_STUB_EXIT:-0}"
@@ -49,9 +52,10 @@ export STRATA_CONFIG_DIR="$TEST_TMP/configdir"
 
 # Start from a clean slate: none of the variables the launcher may set are
 # predefined (WSL imports Windows user env vars, which could include
-# STRATA_API_KEY on a developer machine).
+# STRATA_API_KEY or STRATA_COMPONENTS_DIR on a developer machine).
 unset STRATA_API_KEY STRATA_TEST_VAR_A STRATA_TEST_VAR_B \
-      STRATA_ENGINE_BACKEND STRATA_RDNA2_PERF STRATA_STUB_EXIT
+      STRATA_ENGINE_BACKEND STRATA_RDNA2_PERF STRATA_STUB_EXIT \
+      STRATA_COMPONENTS_DIR STRATA_DEVICE_EXE STRATA_STUB_STATUS_JSON
 
 # --- helpers -------------------------------------------------------------
 
@@ -324,6 +328,97 @@ path="$(new_config "$full_json")"
 run_launcher "$path"
 assert_eq 'is a no-op when no env object is present (A)' "$(env_val STRATA_TEST_VAR_A)" '<unset>'
 assert_eq 'is a no-op when no env object is present (B)' "$(env_val STRATA_TEST_VAR_B)" '<unset>'
+
+# --- Context: GPU selection ---------------------------------------------------
+
+printf ' Context: GPU selection\n'
+
+# A fake engine package whose strata-device lists two cards, numbered the way
+# the HIP runtime numbers them.
+GPU_COMPONENTS="$TEST_TMP/components"
+mkdir -p "$GPU_COMPONENTS/engine/0.0.9-test"
+cat >"$GPU_COMPONENTS/engine/0.0.9-test/strata-device" <<'DEVICE'
+#!/usr/bin/env bash
+echo "device 0: AMD Radeon RX 6950 XT"
+echo "  arch gfx1030, 16.0 GiB, wave32"
+echo "device 1: AMD Radeon RX 7900 XTX"
+echo "  arch gfx1100, 24.0 GiB, wave32"
+exit 0
+DEVICE
+chmod +x "$GPU_COMPONENTS/engine/0.0.9-test/strata-device"
+export STRATA_COMPONENTS_DIR="$GPU_COMPONENTS"
+
+config='{"model":"q2_0","context":"256k","gpu":"0,1"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'card list exits 0' "$RC" '0'
+assert_contains 'passes card lists straight through' "$(stub_args)" '--gpu 0,1'
+
+config='{"model":"q2_0","context":"256k","gpu":"AMD Radeon RX 6950 XT"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'exact GPU name exits 0' "$RC" '0'
+assert_contains 'resolves the GPU name via strata-device' "$(stub_args)" '--gpu 0'
+
+config='{"model":"q2_0","context":"256k","gpu":"amd radeon rx 6950 xt"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_contains 'resolves the GPU name case-insensitively' "$(stub_args)" '--gpu 0'
+
+config='{"model":"q2_0","context":"256k","gpu":"RX 7900 XTX"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_contains 'resolves a unique partial GPU name' "$(stub_args)" '--gpu 1'
+
+# STRATA_DEVICE_EXE points at the helper directly, bypassing the search.
+export STRATA_DEVICE_EXE="$GPU_COMPONENTS/engine/0.0.9-test/strata-device"
+export STRATA_COMPONENTS_DIR="$TEST_TMP/no-components"
+config='{"model":"q2_0","context":"256k","gpu":"AMD Radeon RX 6950 XT"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_contains 'honours STRATA_DEVICE_EXE' "$(stub_args)" '--gpu 0'
+unset STRATA_DEVICE_EXE
+export STRATA_COMPONENTS_DIR="$GPU_COMPONENTS"
+
+config='{"model":"q2_0","context":"256k","gpu":"NVIDIA RTX 4090"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"did not match any card"* ]]; then
+    ok 'fails when the GPU name matches no card'
+    assert_not_contains 'does not launch when the name does not match' "$(stub_args)" 'launch'
+else
+    bad 'fails when the GPU name matches no card' "rc=$RC stderr=$(stderr_text)"
+fi
+
+config='{"model":"q2_0","context":"256k","gpu":"AMD Radeon RX"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"matches more than one card"* ]]; then
+    ok 'fails when the GPU name matches more than one card'
+else
+    bad 'fails when the GPU name matches more than one card' "rc=$RC stderr=$(stderr_text)"
+fi
+
+# No engine package installed: a running server's status is the fallback.
+export STRATA_COMPONENTS_DIR="$TEST_TMP/no-components"
+export STRATA_STUB_STATUS_JSON='{"snapshot":{"devices":[{"index":0,"name":"AMD Radeon RX 6950 XT"},{"index":1,"name":"AMD Radeon RX 7900 XTX"}]}}'
+config='{"model":"q2_0","context":"256k","gpu":"AMD Radeon RX 7900 XTX"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_eq 'status fallback exits 0' "$RC" '0'
+assert_contains 'falls back to strata status when no engine is installed' "$(stub_args)" '--gpu 1'
+
+# Neither an engine package nor a running server: fail loudly, launch nothing.
+unset STRATA_STUB_STATUS_JSON
+config='{"model":"q2_0","context":"256k","gpu":"AMD Radeon RX 6950 XT"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"no GPU list is available"* ]]; then
+    ok 'fails when no GPU source is available'
+    assert_not_contains 'does not launch when no GPU source is available' "$(stub_args)" 'launch'
+else
+    bad 'fails when no GPU source is available' "rc=$RC stderr=$(stderr_text)"
+fi
 
 # --- Context: CLI surface ---------------------------------------------------
 
