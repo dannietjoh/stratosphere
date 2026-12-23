@@ -545,39 +545,48 @@ function Invoke-ModelPreWarm {
     )
     
     # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
-    # A model is considered pre-warmed if it's loaded AND:
-    # - The instance state is "ready", AND
-    # - It has processed a request recently (within the last 5 minutes), indicating it's warm
-    # If the model hasn't been used recently, it's "cold" and should be pre-warmed.
+    # Pre-warming is skipped if the model is loaded, ready, AND warm (recently used).
+    # A model is "cold" and should be pre-warmed if:
+    # - It was recently started (boot_time < 5 minutes ago), OR
+    # - It hasn't been used recently (last request > 5 minutes ago or no requests)
     try {
         $statusJson = & strata status --url $ServerUrl --json 2>$null | Out-String
         if ($LASTEXITCODE -eq 0 -and $statusJson) {
             $status = $statusJson | ConvertFrom-Json
             $isLoaded = $status.snapshot.model.loaded -eq $true
             $instanceState = $status.snapshot.instance.state
+            $bootTime = $status.snapshot.instance.boot_time
             
             if (-not $isLoaded -or $instanceState -ne 'ready') {
                 # Model not loaded or not ready, proceed with pre-warming
                 Write-Host '[prewarm] Model is not loaded or not ready; proceeding with pre-warming...'
             } else {
-                # Model is loaded and ready, check if it's warm (recently used)
-                $recentRequests = $status.snapshot.recent
-                $warmupThresholdSeconds = 300  # 5 minutes
+                $thresholdSeconds = 300  # 5 minutes
+                $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
                 
-                $isWarm = $false
-                if ($recentRequests -and $recentRequests.Count -gt 0) {
-                    # Find the most recent request timestamp
-                    $mostRecentTime = ($recentRequests | ForEach-Object { $_.time } | Measure-Object -Maximum).Maximum
-                    $timeSinceLastRequest = (Get-Date).ToUniversalTime().Subtract([DateTimeOffset]::FromUnixTimeSeconds($mostRecentTime).DateTime).TotalSeconds
+                # Check if server was recently started (always pre-warm fresh boots)
+                if ($bootTime -and ($now - $bootTime) -lt $thresholdSeconds) {
+                    $timeSinceBoot = $now - $bootTime
+                    Write-Host "[prewarm] Server started ${timeSinceBoot}s ago (fresh boot); proceeding with pre-warming..."
+                } else {
+                    # Check if model has been used recently (warm check)
+                    $recentRequests = $status.snapshot.recent
+                    $isWarm = $false
                     
-                    if ($timeSinceLastRequest -lt $warmupThresholdSeconds) {
-                        Write-Host '[prewarm] Model is warm (recently used); skipping pre-warming.'
-                        return
+                    if ($recentRequests -and $recentRequests.Count -gt 0) {
+                        # Find the most recent request timestamp
+                        $mostRecentTime = ($recentRequests | ForEach-Object { $_.time } | Measure-Object -Maximum).Maximum
+                        $timeSinceLastRequest = $now - $mostRecentTime
+                        
+                        if ($timeSinceLastRequest -lt $thresholdSeconds) {
+                            Write-Host "[prewarm] Model is warm (last request ${timeSinceLastRequest}s ago); skipping pre-warming."
+                            return
+                        }
                     }
-                }
-                
-                if (-not $isWarm) {
-                    Write-Host '[prewarm] Model is cold (not recently used); proceeding with pre-warming...'
+                    
+                    if (-not $isWarm) {
+                        Write-Host '[prewarm] Model is cold (not recently used); proceeding with pre-warming...'
+                    }
                 }
             }
         }

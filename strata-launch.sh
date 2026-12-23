@@ -753,10 +753,10 @@ invoke_model_pre_warm() {
     local poll_interval_seconds="${4:-2}"
     
     # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
-    # A model is considered pre-warmed if it's loaded AND:
-    # - The instance state is "ready", AND
-    # - It has processed a request recently (within the last 5 minutes), indicating it's warm
-    # If the model hasn't been used recently, it's "cold" and should be pre-warmed.
+    # Pre-warming is skipped if the model is loaded, ready, AND warm (recently used).
+    # A model is "cold" and should be pre-warmed if:
+    # - It was recently started (boot_time < 5 minutes ago), OR
+    # - It hasn't been used recently (last request > 5 minutes ago or no requests)
     local status_json
     if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
         local is_warm
@@ -767,35 +767,47 @@ try:
     snap = d.get("snapshot", {})
     is_loaded = snap.get("model", {}).get("loaded", False)
     instance_state = snap.get("instance", {}).get("state", "")
+    boot_time = snap.get("instance", {}).get("boot_time", 0)
     
     if not is_loaded or instance_state != "ready":
         # Model not loaded or not ready, proceed with pre-warming
         print("False")
     else:
-        # Model is loaded and ready, check if it'\''s warm (recently used)
-        recent_requests = snap.get("recent", [])
-        warmup_threshold_seconds = 300  # 5 minutes
+        threshold_seconds = 300  # 5 minutes
+        now = time.time()
         
-        if recent_requests and len(recent_requests) > 0:
-            # Find the most recent request timestamp
-            most_recent_time = max(r.get("time", 0) for r in recent_requests)
-            time_since_last_request = time.time() - most_recent_time
-            
-            if time_since_last_request < warmup_threshold_seconds:
-                print("True")  # Model is warm
-            else:
-                print("False")  # Model is cold
+        # Check if server was recently started (always pre-warm fresh boots)
+        if boot_time and (now - boot_time) < threshold_seconds:
+            time_since_boot = now - boot_time
+            print(f"COLD_BOOT:{int(time_since_boot)}")  # Fresh boot, always pre-warm
         else:
-            print("False")  # No recent requests, model is cold
+            # Check if model has been used recently (warm check)
+            recent_requests = snap.get("recent", [])
+            
+            if recent_requests and len(recent_requests) > 0:
+                # Find the most recent request timestamp
+                most_recent_time = max(r.get("time", 0) for r in recent_requests)
+                time_since_last_request = now - most_recent_time
+                
+                if time_since_last_request < threshold_seconds:
+                    print(f"WARM:{int(time_since_last_request)}")  # Model is warm
+                else:
+                    print("COLD_REQUESTS")  # Model is cold (no recent requests)
+            else:
+                print("COLD_NO_REQUESTS")  # No recent requests, model is cold
 except:
     print("False")
 ' 2>/dev/null || echo "False")
         
-        if [[ "$is_warm" == "True" ]]; then
-            echo '[prewarm] Model is warm (recently used); skipping pre-warming.'
+        if [[ "$is_warm" == WARM:* ]]; then
+            last_request_ago="${is_warm#WARM:}"
+            echo "[prewarm] Model is warm (last request ${last_request_ago}s ago); skipping pre-warming."
             return 0
-        else
-            echo '[prewarm] Model is cold (not recently used); starting pre-warming...'
+        elif [[ "$is_warm" == COLD_BOOT:* ]]; then
+            boot_ago="${is_warm#COLD_BOOT:}"
+            echo "[prewarm] Server started ${boot_ago}s ago (fresh boot); proceeding with pre-warming..."
+        elif [[ "$is_warm" == COLD_REQUESTS || "$is_warm" == COLD_NO_REQUESTS ]]; then
+            echo '[prewarm] Model is cold (not recently used); proceeding with pre-warming...'
         fi
     fi
     
