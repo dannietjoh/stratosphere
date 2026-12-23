@@ -271,24 +271,27 @@ Describe 'strata-launch.ps1' {
 
     Context 'Engine and model options' {
 
-        It 'passes kv and mtp when present' {
+        It 'passes kv, mtp and vision when present' {
             $config = Get-FullConfig
             $config['kv'] = 'int8'
             $config['mtp'] = 'on'
+            $config['vision'] = 'on'
             $path = New-TestConfig $config
             & $scriptPath $path
             $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
             $args | Should Match '--kv int8'
             $args | Should Match '--mtp on'
+            $args | Should Match '--vision on'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
 
-        It 'omits kv and mtp when absent' {
+        It 'omits kv, mtp and vision when absent' {
             $path = New-TestConfig (Get-MinimalConfig)
             & $scriptPath $path
             $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
             $args | Should Not Match '--kv'
             $args | Should Not Match '--mtp'
+            $args | Should Not Match '--vision'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
 

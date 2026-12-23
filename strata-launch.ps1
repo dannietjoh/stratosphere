@@ -548,6 +548,9 @@ if ($config.kv) {
 if ($config.mtp) {
     $arguments += '--mtp', $config.mtp
 }
+if ($config.vision) {
+    $arguments += '--vision', $config.vision
+}
 
 # Advanced engine settings: handed to the engine through the CLI's --set KEY=VALUE
 # passthrough. Only passed when the key is present in the config.

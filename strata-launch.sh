@@ -148,7 +148,7 @@ def stringify(value):
 SCALARS = (
     "model", "context", "access", "listen", "port",
     "apiKeyEnv", "apiKey", "family", "savePreset",
-    "noTui", "yes", "gpu", "kv", "mtp",
+    "noTui", "yes", "gpu", "kv", "mtp", "vision",
     "kv-resident", "expert-cache", "prefill",
     "spec", "spec-min-p", "vram-reserve-mib",
 )
@@ -781,6 +781,10 @@ fi
 mtp="$(cfg_get mtp)"
 if [[ -n "$mtp" ]]; then
     arguments+=(--mtp "$mtp")
+fi
+vision="$(cfg_get vision)"
+if [[ -n "$vision" ]]; then
+    arguments+=(--vision "$vision")
 fi
 
 # Advanced engine settings: handed to the engine through the CLI's --set

@@ -327,18 +327,20 @@ assert_eq 'apiKey is not exported when apiKeyEnv wins' "$(env_val STRATA_API_KEY
 
 printf ' Context: Engine and model options\n'
 
-config='{"model":"q2_0","context":"256k","kv":"int8","mtp":"on"}'
+config='{"model":"q2_0","context":"256k","kv":"int8","mtp":"on","vision":"on"}'
 path="$(new_config "$config")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_contains 'passes --kv' "$args" '--kv int8'
 assert_contains 'passes --mtp' "$args" '--mtp on'
+assert_contains 'passes --vision' "$args" '--vision on'
 
 path="$(new_config "$minimal_json")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_not_contains 'omits --kv when absent' "$args" '--kv'
 assert_not_contains 'omits --mtp when absent' "$args" '--mtp'
+assert_not_contains 'omits --vision when absent' "$args" '--vision'
 
 config='{"model":"q2_0","context":"256k","kv-resident":32768,"expert-cache":"auto","prefill":"auto","spec":2,"spec-min-p":0.5,"vram-reserve-mib":1024}'
 path="$(new_config "$config")"
