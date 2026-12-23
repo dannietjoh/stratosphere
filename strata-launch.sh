@@ -719,6 +719,17 @@ invoke_model_pre_warm() {
     local timeout_seconds="${3:-300}"
     local poll_interval_seconds="${4:-2}"
     
+    # Check if the model is already ready; if so, skip pre-warming entirely.
+    local status_json
+    if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
+        local model_loaded
+        model_loaded=$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("snapshot",{}).get("model",{}).get("loaded",False))' 2>/dev/null || echo "False")
+        if [[ "$model_loaded" == "True" ]]; then
+            echo '[prewarm] Model is already loaded; skipping pre-warming.'
+            return 0
+        fi
+    fi
+    
     echo '[prewarm] Starting model pre-warming...'
     
     # Poll for readiness using strata status

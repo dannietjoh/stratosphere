@@ -501,6 +501,20 @@ function Invoke-ModelPreWarm {
         [int]$PollIntervalSeconds = 2
     )
     
+    # Check if the model is already ready; if so, skip pre-warming entirely.
+    try {
+        $statusJson = & strata status --url $ServerUrl --json 2>$null | Out-String
+        if ($LASTEXITCODE -eq 0 -and $statusJson) {
+            $status = $statusJson | ConvertFrom-Json
+            if ($status.snapshot.model.loaded -eq $true) {
+                Write-Host '[prewarm] Model is already loaded; skipping pre-warming.'
+                return
+            }
+        }
+    } catch {
+        # Ignore errors; model may not be ready yet, proceed with polling
+    }
+    
     Write-Host '[prewarm] Starting model pre-warming...'
     
     # Poll for readiness using strata status
