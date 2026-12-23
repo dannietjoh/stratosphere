@@ -755,26 +755,47 @@ invoke_model_pre_warm() {
     # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
     # A model is considered pre-warmed if it's loaded AND:
     # - The instance state is "ready", AND
-    # - It has processed at least one request (indicating it's actively serving)
+    # - It has processed a request recently (within the last 5 minutes), indicating it's warm
+    # If the model hasn't been used recently, it's "cold" and should be pre-warmed.
     local status_json
     if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
-        local is_prewarmed
-        is_prewarmed=$(echo "$status_json" | python3 -c '
-import json, sys
+        local is_warm
+        is_warm=$(echo "$status_json" | python3 -c '
+import json, sys, time
 try:
     d = json.load(sys.stdin)
     snap = d.get("snapshot", {})
     is_loaded = snap.get("model", {}).get("loaded", False)
     instance_state = snap.get("instance", {}).get("state", "")
-    request_count = snap.get("totals", {}).get("requests", 0)
-    is_ready = (instance_state == "ready") and (request_count > 0)
-    print("True" if (is_loaded and is_ready) else "False")
+    
+    if not is_loaded or instance_state != "ready":
+        # Model not loaded or not ready, proceed with pre-warming
+        print("False")
+    else:
+        # Model is loaded and ready, check if it'\''s warm (recently used)
+        recent_requests = snap.get("recent", [])
+        warmup_threshold_seconds = 300  # 5 minutes
+        
+        if recent_requests and len(recent_requests) > 0:
+            # Find the most recent request timestamp
+            most_recent_time = max(r.get("time", 0) for r in recent_requests)
+            time_since_last_request = time.time() - most_recent_time
+            
+            if time_since_last_request < warmup_threshold_seconds:
+                print("True")  # Model is warm
+            else:
+                print("False")  # Model is cold
+        else:
+            print("False")  # No recent requests, model is cold
 except:
     print("False")
 ' 2>/dev/null || echo "False")
-        if [[ "$is_prewarmed" == "True" ]]; then
-            echo '[prewarm] Model is already loaded and ready; skipping pre-warming.'
+        
+        if [[ "$is_warm" == "True" ]]; then
+            echo '[prewarm] Model is warm (recently used); skipping pre-warming.'
             return 0
+        else
+            echo '[prewarm] Model is cold (not recently used); starting pre-warming...'
         fi
     fi
     
