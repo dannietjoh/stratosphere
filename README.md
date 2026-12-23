@@ -27,9 +27,10 @@ Repository for launching and managing local Strata model instances.
    .\strata-launch.ps1 q2_0.json -Console
    ```
 
-   Two further switches tune the [engine-package check](#engine-package-switching):
-   `-DryRun` prints the launch plan — including any engine-package swap — without
-   moving anything or launching, and `-NoEngineSwap` skips the check entirely:
+   Two further switches tune the [engine-package switching](#engine-package-switching):
+   `-DryRun` prints the launch plan — including what a swap would do if a launch
+   failed the GPU check — without moving anything or launching, and
+   `-NoEngineSwap` skips the repair entirely:
 
    ```powershell
    .\strata-launch.ps1 q2_0.json -DryRun
@@ -122,10 +123,19 @@ than one generation (an eGPU next to an internal card, for example) the
 installed package may therefore not cover the card a config asks for, even
 though a package for it exists.
 
-When `gpu` is set, the launcher keeps the installed packages covering the
-configured card(s) before launching:
+The check only runs when a model is actually being installed or reconfigured —
+re-launching an installed model short-circuits setup — and shape models run on
+their own self-contained shape engines, so the main engine's architecture only
+matters at that setup step. The launcher therefore swaps engines **lazily**: it
+launches first and only acts when strata fails the step-1 GPU check because no
+installed engine package covers the configured card. A steady-state launch
+never touches the engine packages.
 
-- If every installed package covers the card(s), nothing happens.
+When `gpu` is set and a launch fails on the engine architecture, the launcher
+repairs the installed packages and retries once:
+
+- If every installed package covers the card(s), nothing happens and the
+  failure is reported as-is.
 - Packages that do not cover are **parked** — moved, never deleted, to a park
   directory (default: the `parked` directory next to the components directory,
   e.g. `%LOCALAPPDATA%\Strata\parked`; override with `STRATA_ENGINE_PARK_DIR`).
@@ -143,10 +153,11 @@ Safety rails:
   packages it found and how to fix it (`strata update --backend …`).
 - A package that declares no architectures is left alone, with a warning.
 
-The check is skipped (with a warning) when no GPU list is available — no engine
-package ships `strata-device` and no instance is running to ask — and is only
-performed when the config sets `gpu`; without it the launcher does not guess a
-target card.
+The repair is skipped (with a warning) when no GPU list is available — no engine
+package ships `strata-device` and no instance is running to ask — and only
+happens when the config sets `gpu`; without it the launcher does not guess a
+target card. A launch failure that does not read as an engine architecture
+error (a port in use, a model crash) is never repaired — it is reported as-is.
 
 ### API keys
 

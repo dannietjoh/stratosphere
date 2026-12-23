@@ -31,8 +31,14 @@ trap 'rm -rf "$TEST_TMP"' EXIT
 # --- strata stub ---------------------------------------------------------
 # Records the arguments (space-joined, like the Pester stub) and a snapshot
 # of the environment it inherited, so the tests can assert on both.
+# Lazy engine-swap tests: STRATA_STUB_FAIL_ONCE makes the first `launch`
+# invocation fail with STRATA_STUB_FAIL_TEXT (the step-1 GPU-check wording)
+# and exit 6, so the launcher's swap-and-retry path runs; the retry succeeds.
+# The launch counter (STRATA_STUB_COUNT_FILE) lets tests confirm the launcher
+# retried exactly once.
 STUB_ARGS="$TEST_TMP/stub-args.txt"
 STUB_ENV="$TEST_TMP/stub-env.txt"
+STUB_COUNT="$TEST_TMP/stub-launch-count.txt"
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/configdir"
 cat >"$TEST_TMP/bin/strata" <<'STUB'
 #!/usr/bin/env bash
@@ -41,9 +47,27 @@ if [[ "${1:-}" == "status" && -n "${STRATA_STUB_STATUS_JSON:-}" ]]; then
 fi
 printf '%s ' "$*" >"$STRATA_STUB_ARGS_FILE"
 env >"$STRATA_STUB_ENV_FILE"
+if [[ "${1:-}" == "launch" ]]; then
+    # Always count launch invocations so tests can assert how many times the
+    # launcher launched (a swap-and-retry path launches twice).
+    count_file="${STRATA_STUB_COUNT_FILE:-/dev/null}"
+    count=0
+    if [[ -f "$count_file" ]]; then
+        count="$(cat "$count_file")"
+    fi
+    count=$((count + 1))
+    printf '%s' "$count" >"$count_file"
+    if [[ -n "${STRATA_STUB_FAIL_ONCE:-}" && "$count" -eq 1 ]]; then
+        if [[ -n "${STRATA_STUB_FAIL_TEXT:-}" ]]; then
+            printf '%s\n' "$STRATA_STUB_FAIL_TEXT"
+        fi
+        exit "${STRATA_STUB_FAIL_EXIT:-6}"
+    fi
+fi
 exit "${STRATA_STUB_EXIT:-0}"
 STUB
 chmod +x "$TEST_TMP/bin/strata"
+export STRATA_STUB_COUNT_FILE="$STUB_COUNT"
 
 export PATH="$TEST_TMP/bin:$PATH"
 export STRATA_STUB_ARGS_FILE="$STUB_ARGS"
@@ -55,7 +79,9 @@ export STRATA_CONFIG_DIR="$TEST_TMP/configdir"
 # STRATA_API_KEY or STRATA_COMPONENTS_DIR on a developer machine).
 unset STRATA_API_KEY STRATA_TEST_VAR_A STRATA_TEST_VAR_B \
       STRATA_ENGINE_BACKEND STRATA_RDNA2_PERF STRATA_STUB_EXIT \
-      STRATA_COMPONENTS_DIR STRATA_DEVICE_EXE STRATA_STUB_STATUS_JSON
+      STRATA_COMPONENTS_DIR STRATA_DEVICE_EXE STRATA_STUB_STATUS_JSON \
+      STRATA_STUB_FAIL_ONCE STRATA_STUB_FAIL_TEXT STRATA_STUB_FAIL_EXIT
+rm -f "$STUB_COUNT"
 
 # --- helpers -------------------------------------------------------------
 
@@ -125,8 +151,32 @@ RC=0
 run_launcher() {
     : >"$STUB_ARGS"
     : >"$STUB_ENV"
+    rm -f "$STUB_COUNT"
     RC=0
     bash "$SCRIPT" "$@" 2>"$TEST_TMP/stderr.txt" || RC=$?
+}
+
+# stub_launch_count — how many times the stub was invoked as `launch`.
+stub_launch_count() {
+    if [[ -f "$STUB_COUNT" ]]; then
+        cat "$STUB_COUNT"
+    else
+        printf '0'
+    fi
+}
+
+# stub_arch_failure — arm the stub to fail the next launch with the step-1
+# GPU-check architecture refusal (wording the launcher's text gate recognises)
+# and succeed on the retry, exercising the lazy swap-and-retry path.
+stub_arch_failure() {
+    export STRATA_STUB_FAIL_ONCE=1
+    export STRATA_STUB_FAIL_TEXT='The model could not be installed. AMD GPU 0 cannot be used. use one of: --gpu 1'
+}
+
+# clear_stub_failure — disarm the stub so the next launch succeeds first try.
+clear_stub_failure() {
+    unset STRATA_STUB_FAIL_ONCE STRATA_STUB_FAIL_TEXT STRATA_STUB_FAIL_EXIT
+    rm -f "$STUB_COUNT"
 }
 
 stderr_text() {
@@ -444,10 +494,12 @@ export STRATA_DEVICE_EXE="$SWAP_ROOT/strata-device"
 export STRATA_COMPONENTS_DIR="$SWAP_COMPONENTS"
 export STRATA_ENGINE_PARK_DIR="$SWAP_PARK"
 
-# reset_swap — empty engine and park directories for the next test.
+# reset_swap — empty engine and park directories and a disarmed stub for the
+# next test; tests that need a failing launch opt in with stub_arch_failure.
 reset_swap() {
     rm -rf "$SWAP_COMPONENTS" "$SWAP_PARK"
     mkdir -p "$SWAP_COMPONENTS/engine" "$SWAP_PARK"
+    clear_stub_failure
 }
 
 # new_test_package <parent-dir> <name> <archs-space-separated> [payload]
@@ -468,6 +520,7 @@ path="$(new_config "$config")"
 run_launcher "$path"
 assert_eq 'installed-cover exits 0' "$RC" '0'
 assert_contains 'installed-cover passes --gpu' "$(stub_args)" '--gpu 1'
+assert_eq 'installed-cover launches once (no repair, no retry)' "$(stub_launch_count)" '1'
 if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_PARK/0.0.9-test-rdna3" ]]; then
     ok 'installed-cover leaves the packages in place'
 else
@@ -479,13 +532,15 @@ new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
 new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
 assert_eq 'parked-cover exits 0' "$RC" '0'
 assert_contains 'parked-cover passes --gpu' "$(stub_args)" '--gpu 0'
+assert_eq 'parked-cover fails once then retries once' "$(stub_launch_count)" '2'
 if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && -d "$SWAP_PARK/0.0.9-test-rdna3" ]]; then
-    ok 'parked-cover swaps the packages'
+    ok 'parked-cover swaps the packages after the launch fails'
 else
-    bad 'parked-cover swaps the packages' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+    bad 'parked-cover swaps the packages after the launch fails' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
 fi
 
 reset_swap
@@ -493,12 +548,34 @@ new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
 new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"1"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
 assert_eq 'two-installed exits 0' "$RC" '0'
 if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && -d "$SWAP_PARK/0.0.9-test-rdna2" ]]; then
-    ok 'two-installed parks the package that does not cover'
+    ok 'two-installed parks the package that does not cover after the launch fails'
 else
-    bad 'two-installed parks the package that does not cover' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+    bad 'two-installed parks the package that does not cover after the launch fails' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+fi
+
+# Coverage is bad (rdna3 cannot serve GPU 0 / gfx1030) but the failure text is
+# a runtime error, so the launcher must not swap: propagate the failure as-is.
+reset_swap
+new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
+new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
+config='{"model":"q2_0","context":"256k","gpu":"0"}'
+path="$(new_config "$config")"
+export STRATA_STUB_FAIL_ONCE=1
+export STRATA_STUB_FAIL_TEXT='The server failed to start: port 18080 is already in use.'
+run_launcher "$path"
+if [[ $RC -eq 6 ]] && [[ "$(stub_launch_count)" -eq 1 ]]; then
+    ok 'non-engine failure propagates without a swap or retry'
+else
+    bad 'non-engine failure propagates without a swap or retry' "rc=$RC launches=$(stub_launch_count) stderr=$(stderr_text)"
+fi
+if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" && -d "$SWAP_PARK/0.0.9-test-rdna2" ]]; then
+    ok 'non-engine failure leaves the packages in place'
+else
+    bad 'non-engine failure leaves the packages in place' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
 fi
 
 reset_swap
@@ -507,6 +584,7 @@ new_test_package "$SWAP_PARK" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
 new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
 assert_eq 'identical-duplicate exits 0' "$RC" '0'
 park_dirs="$(find "$SWAP_PARK" -mindepth 1 -maxdepth 1 -type d | wc -l)"
@@ -522,10 +600,12 @@ new_test_package "$SWAP_PARK" '0.0.9-test-rdna3' 'gfx1100 gfx1101' 'different'
 new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"different package named"* ]]; then
     ok 'different-duplicate refuses the move'
-    assert_not_contains 'different-duplicate does not launch' "$(stub_args)" 'launch'
+    # The launch was attempted (and failed) before the repair refused.
+    assert_contains 'different-duplicate attempted the launch' "$(stub_args)" '--gpu 0'
     if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" ]]; then
         ok 'different-duplicate leaves the installed package alone'
     else
@@ -539,10 +619,11 @@ reset_swap
 new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"no engine package covers"* ]] && [[ "$(stderr_text)" == *"hip-rdna2"* ]]; then
     ok 'nothing-covers fails with guidance'
-    assert_not_contains 'nothing-covers does not launch' "$(stub_args)" 'launch'
+    assert_contains 'nothing-covers attempted the launch' "$(stub_args)" '--gpu 0'
 else
     bad 'nothing-covers fails with guidance' "rc=$RC stderr=$(stderr_text)"
 fi
@@ -552,9 +633,13 @@ new_test_package "$SWAP_COMPONENTS/engine" '0.0.9-test-rdna3' 'gfx1100 gfx1101'
 new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path" --no-engine-swap
-assert_eq 'no-engine-swap exits 0' "$RC" '0'
+# The launch fails on the GPU check and --no-engine-swap suppresses the repair:
+# the failure propagates untouched.
+assert_eq 'no-engine-swap propagates the failure' "$RC" '6'
 assert_contains 'no-engine-swap passes --gpu' "$(stub_args)" '--gpu 0'
+assert_eq 'no-engine-swap does not retry' "$(stub_launch_count)" '1'
 if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
     ok 'no-engine-swap does not move anything'
 else
@@ -581,13 +666,17 @@ printf 'payload' >"$SWAP_COMPONENTS/engine/0.0.9-test-unknown/payload.txt"
 new_test_package "$SWAP_PARK" '0.0.9-test-rdna2' 'gfx1030 gfx1031 gfx1032'
 config='{"model":"q2_0","context":"256k","gpu":"0"}'
 path="$(new_config "$config")"
+stub_arch_failure
 run_launcher "$path"
-assert_eq 'unknown-archs exits 0' "$RC" '0'
+# The launch fails, but an installed package that declares no architectures
+# cannot be verified against the card: the repair is skipped and the launch
+# failure propagates.
+assert_eq 'unknown-archs propagates the failure' "$RC" '6'
 assert_contains 'unknown-archs passes --gpu' "$(stub_args)" '--gpu 0'
 if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-unknown" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
-    ok 'unknown-archs skips the check and moves nothing'
+    ok 'unknown-archs skips the repair and moves nothing'
 else
-    bad 'unknown-archs skips the check and moves nothing' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
+    bad 'unknown-archs skips the repair and moves nothing' "engine: $(ls "$SWAP_COMPONENTS/engine") park: $(ls "$SWAP_PARK")"
 fi
 
 # A process whose executable lives inside the package blocks the move
@@ -602,10 +691,12 @@ if [[ -d /proc ]]; then
     sleep 0.3
     config='{"model":"q2_0","context":"256k","gpu":"0"}'
     path="$(new_config "$config")"
+    stub_arch_failure
     run_launcher "$path"
     if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"running from it"* ]]; then
         ok 'in-use refuses the move'
-        assert_not_contains 'in-use does not launch' "$(stub_args)" 'launch'
+        # The launch was attempted (and failed) before the repair refused.
+        assert_contains 'in-use attempted the launch' "$(stub_args)" '--gpu 0'
         if [[ -d "$SWAP_COMPONENTS/engine/0.0.9-test-rdna3" && ! -e "$SWAP_COMPONENTS/engine/0.0.9-test-rdna2" ]]; then
             ok 'in-use leaves the packages in place'
         else
@@ -616,6 +707,7 @@ if [[ -d /proc ]]; then
     fi
     kill "$busy_pid" 2>/dev/null
     wait "$busy_pid" 2>/dev/null
+    clear_stub_failure
 else
     printf '  [skip] in-use refuses the move (no /proc on this system)\n'
 fi

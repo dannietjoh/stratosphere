@@ -34,11 +34,12 @@ Arguments:
 Options:
   --console          Force noTui off (launch with the console/TUI) regardless
                      of the config. (-Console is accepted as an alias.)
-  --no-engine-swap   Skip the engine-package check that keeps the installed
-                     main engine compatible with the configured GPU.
-  --dry-run          Print what the launcher would do — including any
-                     engine-package swap — without moving anything and
-                     without launching.
+  --no-engine-swap   Skip the lazy engine-package swap that repairs the
+                     installed main engine when a launch fails the step-1
+                     GPU check.
+  --dry-run          Print the launch plan and the engine-coverage report —
+                     including what a swap would do if a launch failed the GPU
+                     check — without moving anything and without launching.
   -h, --help         Show this help and exit.
 
 Environment:
@@ -364,17 +365,21 @@ resolve_gpu_selection() { # resolves the config's gpu value for --gpu
     return 1
 }
 
-# --- Main engine package switching ------------------------------------------
+# --- Main engine package switching (lazy) -----------------------------------
 # Mirrors strata-launch.ps1: the step-1 GPU check runs the main engine package
 # Strata resolves from <components>/engine/, and engine packages are built per
 # AMD generation (rdna2 covers gfx1030-1032, rdna3 covers gfx1100-1102/1151).
-# The launcher keeps the installed packages covering the configured GPU(s):
-# packages that do not cover are "parked" (moved to a park directory — default
-# the "parked" directory next to the components directory, override with
-# STRATA_ENGINE_PARK_DIR) and a package that covers is moved in. Packages are
-# never deleted; a same-named package already at the destination is only
-# replaced when it is an identical copy, and a package a running process is
-# started from is never moved.
+# The check only runs when a model is actually being installed or reconfigured,
+# and shape models run on their own self-contained shape engines, so the main
+# engine's architecture only matters at that setup step. The launcher therefore
+# swaps engines lazily: it launches first and only acts when strata fails the
+# step-1 GPU check because no installed engine package covers the configured
+# card. Packages that do not cover are "parked" (moved to a park directory —
+# default the "parked" directory next to the components directory, override with
+# STRATA_ENGINE_PARK_DIR) and a package that covers is moved in, then the launch
+# is retried once. Packages are never deleted; a same-named package already at
+# the destination is only replaced when it is an identical copy, and a package a
+# running process is started from is never moved.
 
 strata_engine_park_dir() {
     if [[ -n "${STRATA_ENGINE_PARK_DIR:-}" ]]; then
@@ -501,16 +506,35 @@ move_engine_package() { # move_engine_package <package-dir> <destination-root>
     fi
 }
 
-sync_engine_packages() { # sync_engine_packages <gpu-list> [dry-run:1]
-    local gpu_list="$1"
-    local dry="${2:-0}"
-    local components_dir engine_root park_dir devices device_exe package arch name idx
-    local installed=() parked=() covering_installed=() covering_parked=()
-    local wanted="" wanted_desc="" chosen
+# The lazy swap is split into an analysis step (analyze_engine_packages, which
+# fills the ENGINE_STATUS_* globals and sets ENGINE_STATUS_ACTION) and a repair
+# step (repair_engine_packages) that performs the moves. The action is one of:
+#   none              every installed package covers the card(s)
+#   park-noncovering  some cover; park the rest so the resolver keeps one that covers
+#   install-parked    none installed cover; move a covering one in from the park
+#   nothing-covers    installed packages exist but none covers, and none parked either
+#   no-packages       nothing installed and nothing parked covers
+#   skip              the check cannot be performed (no GPU list / arch / unknown-arch package)
 
-    components_dir="$(strata_components_dir)"
-    engine_root="$components_dir/engine"
-    park_dir="$(strata_engine_park_dir)"
+engine_failure_text() { # engine_failure_text <text> ; exit 0 when it reads like the step-1 GPU-check arch refusal
+    local lower
+    lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower" == *"not an architecture this strata engine was compiled for"* ]]; then return 0; fi
+    if [[ "$lower" == *"cannot be used"* ]]; then return 0; fi
+    if [[ "$lower" == *"could not be installed"* ]]; then return 0; fi
+    return 1
+}
+
+analyze_engine_packages() { # analyze_engine_packages <gpu-list> ; fills ENGINE_STATUS_* ; exit 1 only for an unknown GPU
+    local gpu_list="$1"
+    local components_dir engine_root park_dir devices device_exe package arch name idx
+    local wanted="" covering_installed=() covering_parked=()
+    ENGINE_STATUS_ACTION=""
+    ENGINE_STATUS_SKIP_REASON=""
+    ENGINE_STATUS_WANTED_DESC=""
+    ENGINE_STATUS_CHOSEN=""
+    ENGINE_STATUS_INSTALLED=()
+    ENGINE_STATUS_PARKED=()
 
     devices=""
     device_exe="$(find_strata_device)" || device_exe=""
@@ -521,7 +545,8 @@ sync_engine_packages() { # sync_engine_packages <gpu-list> [dry-run:1]
         devices="$(status_strata_devices)" || devices=""
     fi
     if [[ -z "$devices" ]]; then
-        echo "Warning: engine check skipped: no GPU list is available." >&2
+        ENGINE_STATUS_ACTION="skip"
+        ENGINE_STATUS_SKIP_REASON="no GPU list is available (no engine package ships strata-device and no Strata instance is running)."
         return 0
     fi
 
@@ -534,108 +559,156 @@ sync_engine_packages() { # sync_engine_packages <gpu-list> [dry-run:1]
             return 1
         fi
         if [[ -z "$arch" ]]; then
-            echo "Warning: engine check skipped: no architecture is reported for GPU $idx ($name)." >&2
+            ENGINE_STATUS_ACTION="skip"
+            ENGINE_STATUS_SKIP_REASON="no architecture is reported for GPU $idx ($name)."
             return 0
         fi
         if [[ " $wanted " != *" $arch "* ]]; then
             wanted="$wanted $arch"
         fi
-        if [[ -n "$wanted_desc" ]]; then
-            wanted_desc="$wanted_desc; "
+        if [[ -n "$ENGINE_STATUS_WANTED_DESC" ]]; then
+            ENGINE_STATUS_WANTED_DESC="$ENGINE_STATUS_WANTED_DESC; "
         fi
-        wanted_desc="${wanted_desc}GPU $idx ($name): $arch"
+        ENGINE_STATUS_WANTED_DESC="${ENGINE_STATUS_WANTED_DESC}GPU $idx ($name): $arch"
     done
     wanted="${wanted# }"
 
+    components_dir="$(strata_components_dir)"
+    ENGINE_STATUS_ENGINE_ROOT="$components_dir/engine"
+    ENGINE_STATUS_PARK_DIR="$(strata_engine_park_dir)"
+    engine_root="$ENGINE_STATUS_ENGINE_ROOT"
+    park_dir="$ENGINE_STATUS_PARK_DIR"
+
     for package in "$engine_root"/*/; do
         if [[ -d "$package" ]]; then
-            installed+=("${package%/}")
+            ENGINE_STATUS_INSTALLED+=("${package%/}")
         fi
     done
     for package in "$park_dir"/*/; do
         if [[ -d "$package" ]]; then
-            parked+=("${package%/}")
+            ENGINE_STATUS_PARKED+=("${package%/}")
         fi
     done
 
     # A package that declares no architectures cannot be verified against the
-    # card; leave everything as it is rather than guess.
-    for package in ${installed[@]+"${installed[@]}"}; do
+    # card; do not guess.
+    for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
         if [[ -z "$(engine_package_archs "$package")" ]]; then
-            echo "Warning: engine check skipped: installed package '$(basename "$package")' declares no architectures; leaving the installed packages as they are." >&2
+            ENGINE_STATUS_ACTION="skip"
+            ENGINE_STATUS_SKIP_REASON="installed package '$(basename "$package")' declares no architectures."
             return 0
         fi
     done
 
-    for package in ${installed[@]+"${installed[@]}"}; do
+    for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
         if engine_package_covers "$package" $wanted; then
             covering_installed+=("$package")
         fi
     done
-    if [[ ${#installed[@]} -gt 0 && ${#covering_installed[@]} -eq ${#installed[@]} ]]; then
-        return 0  # every installed package covers the card(s): nothing to do
-    fi
-    if [[ ${#covering_installed[@]} -gt 0 ]]; then
-        # At least one installed package covers: keep the newest, park the rest.
-        chosen="$(newest_engine_package ${covering_installed[@]+"${covering_installed[@]}"})"
-        if [[ $dry -eq 1 ]]; then
-            for package in ${installed[@]+"${installed[@]}"}; do
-                if [[ "$package" != "$chosen" ]]; then
-                    echo "[engine] dry run: would park '$(basename "$package")' (does not cover $wanted_desc)"
-                fi
-            done
-            return 0
-        fi
-        for package in ${installed[@]+"${installed[@]}"}; do
-            if [[ "$package" != "$chosen" ]]; then
-                move_engine_package "$package" "$park_dir" || return 1
-                echo "[engine] parked '$(basename "$package")' (does not cover $wanted_desc)"
-            fi
-        done
+    if [[ ${#ENGINE_STATUS_INSTALLED[@]} -gt 0 && ${#covering_installed[@]} -eq ${#ENGINE_STATUS_INSTALLED[@]} ]]; then
+        ENGINE_STATUS_ACTION="none"
         return 0
     fi
-
-    # No installed package covers; look for one in the park directory.
-    for package in ${parked[@]+"${parked[@]}"}; do
+    if [[ ${#covering_installed[@]} -gt 0 ]]; then
+        ENGINE_STATUS_ACTION="park-noncovering"
+        ENGINE_STATUS_CHOSEN="$(newest_engine_package ${covering_installed[@]+"${covering_installed[@]}"})"
+        return 0
+    fi
+    for package in ${ENGINE_STATUS_PARKED[@]+"${ENGINE_STATUS_PARKED[@]}"}; do
         if engine_package_covers "$package" $wanted; then
             covering_parked+=("$package")
         fi
     done
-    if [[ ${#covering_parked[@]} -eq 0 ]]; then
-        if [[ ${#installed[@]} -eq 0 ]]; then
-            echo "Warning: engine check skipped: no engine package is installed and none in '$park_dir' covers $wanted_desc." >&2
-            return 0
-        fi
-        echo "Error: no engine package covers $wanted_desc." >&2
-        echo "Installed packages:" >&2
-        for package in ${installed[@]+"${installed[@]}"}; do
-            printf '  %s (%s)\n' "$(basename "$package")" "$(engine_package_archs "$package")" >&2
-        done
-        echo "Parked packages:" >&2
-        if [[ ${#parked[@]} -eq 0 ]]; then
-            echo '  (none)' >&2
-        else
-            for package in ${parked[@]+"${parked[@]}"}; do
-                printf '  %s (%s)\n' "$(basename "$package")" "$(engine_package_archs "$package")" >&2
-            done
-        fi
-        echo "Install a package for these architectures (for AMD: strata update --backend hip-rdna2 or hip-rdna3), park one that covers them in '$park_dir', or pass --no-engine-swap to skip this check." >&2
-        return 1
-    fi
-    chosen="$(newest_engine_package ${covering_parked[@]+"${covering_parked[@]}"})"
-    if [[ $dry -eq 1 ]]; then
-        for package in ${installed[@]+"${installed[@]}"}; do
-            echo "[engine] dry run: would park '$(basename "$package")' (does not cover $wanted_desc)"
-        done
-        echo "[engine] dry run: would install '$(basename "$chosen")' (covers $wanted_desc) from '$park_dir'"
+    if [[ ${#covering_parked[@]} -gt 0 ]]; then
+        ENGINE_STATUS_ACTION="install-parked"
+        ENGINE_STATUS_CHOSEN="$(newest_engine_package ${covering_parked[@]+"${covering_parked[@]}"})"
         return 0
     fi
-    for package in ${installed[@]+"${installed[@]}"}; do
-        move_engine_package "$package" "$park_dir" || return 1
-        echo "[engine] parked '$(basename "$package")' (does not cover $wanted_desc)"
-    done
-    move_engine_package "$chosen" "$engine_root" || return 1
-    echo "[engine] installed '$(basename "$chosen")' (covers $wanted_desc)"
+    if [[ ${#ENGINE_STATUS_INSTALLED[@]} -eq 0 ]]; then
+        ENGINE_STATUS_ACTION="no-packages"
+        return 0
+    fi
+    ENGINE_STATUS_ACTION="nothing-covers"
+    return 0
+}
+
+repair_engine_packages() { # performs the move the status calls for (uses the analyze_engine_packages globals)
+    local package
+    case "$ENGINE_STATUS_ACTION" in
+        park-noncovering)
+            for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
+                if [[ "$package" != "$ENGINE_STATUS_CHOSEN" ]]; then
+                    move_engine_package "$package" "$ENGINE_STATUS_PARK_DIR" || return 1
+                    echo "[engine] parked '$(basename "$package")' (not kept: the installed set keeps '$(basename "$ENGINE_STATUS_CHOSEN")', which covers $ENGINE_STATUS_WANTED_DESC)"
+                fi
+            done
+            ;;
+        install-parked)
+            for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
+                move_engine_package "$package" "$ENGINE_STATUS_PARK_DIR" || return 1
+                echo "[engine] parked '$(basename "$package")' (does not cover $ENGINE_STATUS_WANTED_DESC)"
+            done
+            move_engine_package "$ENGINE_STATUS_CHOSEN" "$ENGINE_STATUS_ENGINE_ROOT" || return 1
+            echo "[engine] installed '$(basename "$ENGINE_STATUS_CHOSEN")' (covers $ENGINE_STATUS_WANTED_DESC)"
+            ;;
+    esac
+    return 0
+}
+
+engine_no_cover_message() { # prints the installed/parked listing and guidance to stderr
+    local package
+    echo "Error: no engine package covers $ENGINE_STATUS_WANTED_DESC." >&2
+    echo "Installed packages:" >&2
+    if [[ ${#ENGINE_STATUS_INSTALLED[@]} -eq 0 ]]; then
+        echo '  (none)' >&2
+    else
+        for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
+            printf '  %s (%s)\n' "$(basename "$package")" "$(engine_package_archs "$package")" >&2
+        done
+    fi
+    echo "Parked packages:" >&2
+    if [[ ${#ENGINE_STATUS_PARKED[@]} -eq 0 ]]; then
+        echo '  (none)' >&2
+    else
+        for package in ${ENGINE_STATUS_PARKED[@]+"${ENGINE_STATUS_PARKED[@]}"}; do
+            printf '  %s (%s)\n' "$(basename "$package")" "$(engine_package_archs "$package")" >&2
+        done
+    fi
+    echo "Install a package for these architectures (for AMD: strata update --backend hip-rdna2 or hip-rdna3), park one that covers them in '$ENGINE_STATUS_PARK_DIR', or pass --no-engine-swap to skip this check." >&2
+}
+
+write_engine_status_report() { # dry-run report of what the lazy swap would do for the configured GPU(s)
+    local package
+    if [[ "$ENGINE_STATUS_ACTION" == "skip" ]]; then
+        echo "[engine] dry run: the check would be skipped ($ENGINE_STATUS_SKIP_REASON)"
+        return 0
+    fi
+    case "$ENGINE_STATUS_ACTION" in
+        none)
+            echo "[engine] dry run: installed packages cover $ENGINE_STATUS_WANTED_DESC; no swap would be needed."
+            ;;
+        park-noncovering)
+            for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
+                if [[ "$package" != "$ENGINE_STATUS_CHOSEN" ]]; then
+                    echo "[engine] dry run: would park '$(basename "$package")' (does not cover $ENGINE_STATUS_WANTED_DESC)"
+                fi
+            done
+            ;;
+        install-parked)
+            for package in ${ENGINE_STATUS_INSTALLED[@]+"${ENGINE_STATUS_INSTALLED[@]}"}; do
+                echo "[engine] dry run: would park '$(basename "$package")' (does not cover $ENGINE_STATUS_WANTED_DESC)"
+            done
+            echo "[engine] dry run: would install '$(basename "$ENGINE_STATUS_CHOSEN")' (covers $ENGINE_STATUS_WANTED_DESC) from '$ENGINE_STATUS_PARK_DIR'"
+            ;;
+        nothing-covers)
+            echo "[engine] dry run: no package covers $ENGINE_STATUS_WANTED_DESC; a launch on this GPU would fail the engine check. Install one (for AMD: strata update --backend hip-rdna2 or hip-rdna3)."
+            ;;
+        no-packages)
+            echo "[engine] dry run: no engine package is installed and none in '$ENGINE_STATUS_PARK_DIR' covers $ENGINE_STATUS_WANTED_DESC."
+            ;;
+    esac
+    echo '[engine] dry run: the swap happens automatically only if a launch fails on the architecture of the configured GPU.'
+    return 0
 }
 
 for required in model context; do
@@ -689,19 +762,17 @@ fi
 if [[ "$(cfg_get yes)" == "true" ]]; then
     arguments+=(--yes)
 fi
+gpu_indices=""
 gpu="$(cfg_get gpu)"
 if [[ -n "$gpu" ]]; then
     if ! gpu="$(resolve_gpu_selection "$gpu")"; then
         exit 1
     fi
     arguments+=(--gpu "$gpu")
-    # Keep the installed main engine packages compatible with the card(s)
-    # before the step-1 GPU check runs (see sync_engine_packages).
-    if [[ $engine_swap -eq 1 ]]; then
-        if ! sync_engine_packages "$gpu" "$dry_run"; then
-            exit 1
-        fi
-    fi
+    # Remember the card(s) so a failed launch can be repaired: the engine
+    # package is only swapped after strata reports the step-1 GPU-check failure
+    # (see the lazy engine-swap note above), never before a successful launch.
+    gpu_indices="$gpu"
 fi
 kv="$(cfg_get kv)"
 if [[ -n "$kv" ]]; then
@@ -732,16 +803,76 @@ while IFS= read -r name; do
 done < <(env_names)
 
 if [[ $dry_run -eq 1 ]]; then
-    echo "Dry run: engine check complete; nothing launched."
+    if [[ -n "$gpu_indices" ]]; then
+        if ! analyze_engine_packages "$gpu_indices"; then
+            exit 1
+        fi
+        write_engine_status_report
+    else
+        echo "Dry run: no gpu is configured; the engine check would not apply."
+    fi
+    echo "Dry run: nothing launched."
     exit 0
 fi
 
+# Launch, capturing the output so that a step-1 GPU-check failure (the installed
+# engine not covering the configured card) can be recognised and repaired, then
+# retried once. A steady-state launch succeeds and never touches the engine
+# packages; the swap is the repair for a first setup the installed engine cannot
+# serve, not something done before every launch.
+launch_capture_file="$(mktemp)"
 set +e
-strata "${arguments[@]}"
-rc=$?
+strata "${arguments[@]}" 2>&1 | tee "$launch_capture_file"
+rc=${PIPESTATUS[0]}
 set -e
 
-if [[ $rc -ne 0 ]]; then
+if [[ $rc -eq 0 ]]; then
+    rm -f -- "$launch_capture_file"
+    exit 0
+fi
+
+if [[ $engine_swap -eq 0 || -z "$gpu_indices" ]] || ! engine_failure_text "$(cat "$launch_capture_file")"; then
+    rm -f -- "$launch_capture_file"
     echo "Strata exited with code $rc." >&2
+    exit "$rc"
+fi
+
+# The launch failed on the GPU check; make the installed engine packages cover
+# the configured card(s), then retry the launch once.
+if ! analyze_engine_packages "$gpu_indices"; then
+    rm -f -- "$launch_capture_file"
+    exit 1
+fi
+case "$ENGINE_STATUS_ACTION" in
+    skip)
+        rm -f -- "$launch_capture_file"
+        echo "Warning: engine repair skipped: $ENGINE_STATUS_SKIP_REASON" >&2
+        echo "Strata exited with code $rc." >&2
+        exit "$rc"
+        ;;
+    none)
+        rm -f -- "$launch_capture_file"
+        echo "Strata exited with code $rc." >&2
+        exit "$rc"
+        ;;
+    nothing-covers|no-packages)
+        rm -f -- "$launch_capture_file"
+        echo "Strata exited with code $rc." >&2
+        engine_no_cover_message
+        exit "$rc"
+        ;;
+esac
+if ! repair_engine_packages; then
+    rm -f -- "$launch_capture_file"
+    exit 1
+fi
+echo "[engine] retrying the launch after the engine swap."
+set +e
+strata "${arguments[@]}" 2>&1 | tee "$launch_capture_file"
+rc=${PIPESTATUS[0]}
+set -e
+rm -f -- "$launch_capture_file"
+if [[ $rc -ne 0 ]]; then
+    echo "Strata exited with code $rc (after an engine-package swap)." >&2
     exit "$rc"
 fi
