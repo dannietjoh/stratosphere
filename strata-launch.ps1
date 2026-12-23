@@ -587,6 +587,22 @@ $strataOutput = @()
 & strata @arguments 2>&1 | Tee-Object -Variable strataOutput
 $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
+    # When -Console is passed and the model was already running, strata prints
+    # "Already serving these choices; nothing was restarted." instead of opening
+    # the monitor. Detect this and attach to the running instance with strata
+    # monitor so the console opens as expected.
+    $outputText = @($strataOutput | Out-String)
+    if ($Console -and $outputText -match 'Already serving these choices') {
+        # Determine the port: use config value or default to 8080.
+        $port = if ($config.port) { $config.port } else { 8080 }
+        $monitorUrl = if ($config.listen) {
+            "http://$($config.listen):$port"
+        } else {
+            "http://localhost:$port"
+        }
+        Write-Host "Attaching to the running model's console..."
+        & strata monitor --url $monitorUrl
+    }
     return
 }
 

@@ -39,6 +39,7 @@ trap 'rm -rf "$TEST_TMP"' EXIT
 STUB_ARGS="$TEST_TMP/stub-args.txt"
 STUB_ENV="$TEST_TMP/stub-env.txt"
 STUB_COUNT="$TEST_TMP/stub-launch-count.txt"
+STUB_MONITOR_ARGS="$TEST_TMP/stub-monitor-args.txt"
 mkdir -p "$TEST_TMP/bin" "$TEST_TMP/configdir"
 cat >"$TEST_TMP/bin/strata" <<'STUB'
 #!/usr/bin/env bash
@@ -47,6 +48,11 @@ if [[ "${1:-}" == "status" && -n "${STRATA_STUB_STATUS_JSON:-}" ]]; then
 fi
 printf '%s ' "$*" >"$STRATA_STUB_ARGS_FILE"
 env >"$STRATA_STUB_ENV_FILE"
+# Monitor stub: record the arguments so tests can verify the URL.
+if [[ "${1:-}" == "monitor" ]]; then
+    printf '%s ' "$*" >"${STRATA_STUB_MONITOR_ARGS_FILE:-/dev/null}"
+    exit 0
+fi
 if [[ "${1:-}" == "launch" ]]; then
     # Always count launch invocations so tests can assert how many times the
     # launcher launched (a swap-and-retry path launches twice).
@@ -63,6 +69,11 @@ if [[ "${1:-}" == "launch" ]]; then
         fi
         exit "${STRATA_STUB_FAIL_EXIT:-6}"
     fi
+    # Already-serving stub: print the "Already serving" message so tests can
+    # verify the launcher attaches to the monitor.
+    if [[ -n "${STRATA_STUB_ALREADY_SERVING:-}" ]]; then
+        printf 'Already serving these choices; nothing was restarted.\n'
+    fi
 fi
 exit "${STRATA_STUB_EXIT:-0}"
 STUB
@@ -72,6 +83,7 @@ export STRATA_STUB_COUNT_FILE="$STUB_COUNT"
 export PATH="$TEST_TMP/bin:$PATH"
 export STRATA_STUB_ARGS_FILE="$STUB_ARGS"
 export STRATA_STUB_ENV_FILE="$STUB_ENV"
+export STRATA_STUB_MONITOR_ARGS_FILE="$STUB_MONITOR_ARGS"
 export STRATA_CONFIG_DIR="$TEST_TMP/configdir"
 
 # Start from a clean slate: none of the variables the launcher may set are
@@ -296,6 +308,34 @@ run_launcher "$path" --console
 args="$(stub_args)"
 assert_eq 'exits 0 with --console and no noTui setting' "$RC" '0'
 assert_not_contains 'no --no-tui when config has none' "$args" '--no-tui'
+
+# Test: attaches to running model with strata monitor when --console and already serving
+config='{"model":"q2_0","context":"256k","port":18080,"listen":"192.168.1.11"}'
+path="$(new_config "$config")"
+export STRATA_STUB_ALREADY_SERVING=1
+rm -f "$TEST_TMP/stub-monitor-args.txt"
+run_launcher "$path" --console
+args="$(stub_args)"
+monitor_args="$(cat "$TEST_TMP/stub-monitor-args.txt" 2>/dev/null || echo '')"
+assert_eq 'attaches-to-monitor exits 0' "$RC" '0'
+assert_contains 'attaches-to-monitor calls monitor' "$monitor_args" 'monitor'
+assert_contains 'attaches-to-monitor passes --url' "$monitor_args" '--url'
+assert_contains 'attaches-to-monitor uses correct URL' "$monitor_args" 'http://192.168.1.11:18080'
+unset STRATA_STUB_ALREADY_SERVING
+
+# Test: does not attach to monitor when --console is not passed
+config='{"model":"q2_0","context":"256k","port":18080}'
+path="$(new_config "$config")"
+export STRATA_STUB_ALREADY_SERVING=1
+rm -f "$TEST_TMP/stub-monitor-args.txt"
+run_launcher "$path"
+args="$(stub_args)"
+if [[ ! -f "$TEST_TMP/stub-monitor-args.txt" ]]; then
+    ok 'no-monitor-without-console does not call monitor'
+else
+    bad 'no-monitor-without-console does not call monitor' "monitor was called: $(cat "$TEST_TMP/stub-monitor-args.txt")"
+fi
+unset STRATA_STUB_ALREADY_SERVING
 
 relative='{"model":"q2_0","context":"256k"}'
 printf '%s' "$relative" >"$TEST_TMP/configdir/relative-test.json"

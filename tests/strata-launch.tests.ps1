@@ -68,11 +68,22 @@ Describe 'strata-launch.ps1' {
         # suite asks for it (STRATA_STUB_STATUS_DEVICES), a `status` call also
         # answers with a canned `--json` snapshot, for the GPU-name fallback.
         $script:stubArgsFile = Join-Path $env:TEMP ('strata-stub-args-' + [guid]::NewGuid().ToString() + '.txt')
+        $script:stubMonitorArgsFile = Join-Path $env:TEMP ('strata-stub-monitor-args-' + [guid]::NewGuid().ToString() + '.txt')
         function global:strata {
             param([Parameter(ValueFromRemainingArguments = $true)]$rest)
-            $rest -join ' ' | Set-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE
+            if ($env:STRATA_STUB_ARGS_FILE) {
+                $rest -join ' ' | Set-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE
+            }
             if ($rest.Count -ge 1 -and $rest[0] -eq 'status' -and $env:STRATA_STUB_STATUS_DEVICES) {
                 Write-Output $env:STRATA_STUB_STATUS_DEVICES
+            }
+            # Monitor stub: record the arguments so tests can verify the URL.
+            if ($rest.Count -ge 1 -and $rest[0] -eq 'monitor') {
+                if ($env:STRATA_STUB_MONITOR_ARGS_FILE) {
+                    $rest -join ' ' | Set-Content -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE
+                }
+                $global:LASTEXITCODE = 0
+                return
             }
             # Lazy engine-swap tests: fail the first launch with an engine
             # architecture error (STRATA_STUB_FAIL_TEXT) and succeed on the
@@ -89,11 +100,17 @@ Describe 'strata-launch.ps1' {
                     $global:LASTEXITCODE = 6
                     return
                 }
+                # Already-serving stub: print the "Already serving" message so
+                # tests can verify the launcher attaches to the monitor.
+                if ($env:STRATA_STUB_ALREADY_SERVING) {
+                    Write-Output 'Already serving these choices; nothing was restarted.'
+                }
             }
             $global:LASTEXITCODE = 0
         }
         $global:StrataStubLaunchCount = 0
         $env:STRATA_STUB_ARGS_FILE = $script:stubArgsFile
+        $env:STRATA_STUB_MONITOR_ARGS_FILE = $script:stubMonitorArgsFile
         # Point the launcher at an empty sandbox components directory so the
         # engine-package check never reads or moves the real engine packages
         # on a developer machine.
@@ -104,10 +121,13 @@ Describe 'strata-launch.ps1' {
     AfterAll {
         Remove-Item Function:\strata -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_ARGS_FILE -ErrorAction SilentlyContinue
+        Remove-Item Env:\STRATA_STUB_MONITOR_ARGS_FILE -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_FAIL_ONCE -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_FAIL_TEXT -ErrorAction SilentlyContinue
+        Remove-Item Env:\STRATA_STUB_ALREADY_SERVING -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:stubArgsFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $script:stubMonitorArgsFile -Force -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $script:sandboxComponents -ErrorAction SilentlyContinue
     }
 
@@ -214,6 +234,46 @@ Describe 'strata-launch.ps1' {
             & $scriptPath $path -Console
             $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
             $args | Should Not Match '--no-tui'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'attaches to running model with strata monitor when -Console and already serving' {
+            $config = Get-MinimalConfig
+            $config['port'] = 18080
+            $config['listen'] = '192.168.1.11'
+            $path = New-TestConfig $config
+            # Arm the stub to report "Already serving" on the next launch
+            $global:StrataStubLaunchCount = 0
+            $env:STRATA_STUB_ALREADY_SERVING = '1'
+            & $scriptPath $path -Console
+            # Verify strata monitor was called with the correct URL
+            $monitorArgs = Get-Content -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE -Raw -ErrorAction SilentlyContinue
+            $monitorArgs | Should Match 'monitor'
+            $monitorArgs | Should Match '--url'
+            $monitorArgs | Should Match 'http://192.168.1.11:18080'
+            Remove-Item Env:\STRATA_STUB_ALREADY_SERVING -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_STUB_MONITOR_ARGS_FILE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'does not attach to monitor when -Console is not passed' {
+            $config = Get-MinimalConfig
+            $config['port'] = 18080
+            $path = New-TestConfig $config
+            $global:StrataStubLaunchCount = 0
+            $env:STRATA_STUB_ALREADY_SERVING = '1'
+            # Remove the monitor args file if it exists from a previous test
+            if ($env:STRATA_STUB_MONITOR_ARGS_FILE -and (Test-Path -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE)) {
+                Remove-Item -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE -Force
+            }
+            & $scriptPath $path
+            # strata monitor should not be called
+            $monitorCalled = $false
+            if ($env:STRATA_STUB_MONITOR_ARGS_FILE -and (Test-Path -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE)) {
+                $monitorCalled = $true
+            }
+            $monitorCalled | Should Be $false
+            Remove-Item Env:\STRATA_STUB_ALREADY_SERVING -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
 

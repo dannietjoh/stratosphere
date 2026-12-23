@@ -831,6 +831,23 @@ rc=${PIPESTATUS[0]}
 set -e
 
 if [[ $rc -eq 0 ]]; then
+    # When --console is passed and the model was already running, strata prints
+    # "Already serving these choices; nothing was restarted." instead of opening
+    # the monitor. Detect this and attach to the running instance with strata
+    # monitor so the console opens as expected.
+    if [[ $console -eq 1 ]] && grep -q 'Already serving these choices' "$launch_capture_file"; then
+        # Determine the port: use config value or default to 8080.
+        monitor_port="$port"
+        if [[ -z "$monitor_port" ]]; then
+            monitor_port=8080
+        fi
+        monitor_url="http://localhost:$monitor_port"
+        if [[ -n "$listen" ]]; then
+            monitor_url="http://$listen:$monitor_port"
+        fi
+        echo "Attaching to the running model's console..."
+        strata monitor --url "$monitor_url"
+    fi
     rm -f -- "$launch_capture_file"
     exit 0
 fi
