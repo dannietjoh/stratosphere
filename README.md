@@ -78,7 +78,8 @@ of PowerShell's `-Console` and forces `noTui` off. `--dry-run` and
 | `gpu` | No | `--gpu` — a card number (`"0"`, `"0,1"`) or a GPU name (see [GPU selection](#gpu-selection)) |
 | `kv` | No | `--kv` (KV format, e.g. `int8`, `q4_0`, `fp16`) |
 | `mtp` | No | `--mtp` (`on`, `off` or `auto`) |
-| `vision` | No | `--vision` (enable vision/multimodal support, e.g. `on`, `off`, `cpu` or `gpu`)
+| `vision` | No | `--vision` (enable vision/multimodal support, e.g. `on`, `off`, `cpu` or `gpu`) |
+| `preWarm` | No | Pre-warm the model after launch by polling for readiness and sending a minimal request (compensates for Strata's lack of built-in pre-warming) |
 | `kv-resident` | No | `--set kv-resident=…` |
 | `expert-cache` | No | `--set expert-cache=…` |
 | `prefill` | No | `--set prefill=…` |

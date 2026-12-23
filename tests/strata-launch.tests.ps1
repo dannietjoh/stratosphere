@@ -355,6 +355,16 @@ Describe 'strata-launch.ps1' {
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
 
+        It 'omits preWarm when absent' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            # preWarm is not passed to strata as a CLI argument, so we just verify
+            # the script runs successfully without it
+            $args | Should Not Match '--pre-warm'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
         It 'passes engine settings through --set when present' {
             $config = Get-MinimalConfig
             $config['kv-resident'] = 32768

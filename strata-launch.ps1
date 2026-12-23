@@ -491,6 +491,79 @@ function Write-EngineStatusReport {
     Write-Host '[engine] dry run: the swap happens automatically only if a launch fails on the architecture of the configured GPU.'
 }
 
+function Invoke-ModelPreWarm {
+    # Pre-warms the model by polling for readiness and sending a minimal request.
+    # This compensates for Strata's lack of built-in model pre-warming support.
+    param(
+        [string]$ServerUrl,
+        [string]$ApiKeyEnv = 'STRATA_API_KEY',
+        [int]$TimeoutSeconds = 300,
+        [int]$PollIntervalSeconds = 2
+    )
+    
+    Write-Host '[prewarm] Starting model pre-warming...'
+    
+    # Poll for readiness using strata status
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $ready = $false
+    
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $statusJson = & strata status --url $ServerUrl --json 2>$null | Out-String
+            if ($LASTEXITCODE -eq 0 -and $statusJson) {
+                $status = $statusJson | ConvertFrom-Json
+                if ($status.snapshot.model.loaded -eq $true) {
+                    $ready = $true
+                    break
+                }
+            }
+        } catch {
+            # Ignore errors during polling; model may not be ready yet
+        }
+        Start-Sleep -Seconds $PollIntervalSeconds
+    }
+    
+    if (-not $ready) {
+        Write-Warning '[prewarm] Model did not become ready within timeout; skipping warmup request.'
+        return
+    }
+    
+    Write-Host '[prewarm] Model is ready; sending warmup request...'
+    
+    # Send a minimal warmup request
+    try {
+        $apiKey = [System.Environment]::GetEnvironmentVariable($ApiKeyEnv, 'Process')
+        $headers = @{}
+        if ($apiKey) {
+            $headers['Authorization'] = "Bearer $apiKey"
+        }
+        
+        $body = @{
+            model = 'default'
+            messages = @(
+                @{
+                    role = 'user'
+                    content = 'hi'
+                }
+            )
+            max_tokens = 1
+            temperature = 0
+        } | ConvertTo-Json -Depth 3
+        
+        $response = Invoke-RestMethod -Uri "$ServerUrl/v1/chat/completions" `
+            -Method Post `
+            -Headers $headers `
+            -ContentType 'application/json' `
+            -Body $body `
+            -TimeoutSec 60 `
+            -ErrorAction Stop
+        
+        Write-Host '[prewarm] Warmup request completed successfully.'
+    } catch {
+        Write-Warning "[prewarm] Warmup request failed: $($_.Exception.Message)"
+    }
+}
+
 $arguments = @(
     'launch',
     '--model', $config.model,
@@ -603,6 +676,20 @@ if ($exitCode -eq 0) {
         Write-Host "Attaching to the running model's console..."
         & strata monitor --url $monitorUrl
     }
+    
+    # Pre-warm the model if configured. This compensates for Strata's lack of
+    # built-in model pre-warming by polling for readiness and sending a minimal
+    # request to initialize the model.
+    if ($config.preWarm) {
+        $port = if ($config.port) { $config.port } else { 8080 }
+        $serverUrl = if ($config.listen) {
+            "http://$($config.listen):$port"
+        } else {
+            "http://localhost:$port"
+        }
+        Invoke-ModelPreWarm -ServerUrl $serverUrl -ApiKeyEnv 'STRATA_API_KEY'
+    }
+    
     return
 }
 

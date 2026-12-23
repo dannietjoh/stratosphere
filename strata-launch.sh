@@ -148,7 +148,7 @@ def stringify(value):
 SCALARS = (
     "model", "context", "access", "listen", "port",
     "apiKeyEnv", "apiKey", "family", "savePreset",
-    "noTui", "yes", "gpu", "kv", "mtp", "vision",
+    "noTui", "yes", "gpu", "kv", "mtp", "vision", "preWarm",
     "kv-resident", "expert-cache", "prefill",
     "spec", "spec-min-p", "vram-reserve-mib",
 )
@@ -711,6 +711,76 @@ write_engine_status_report() { # dry-run report of what the lazy swap would do f
     return 0
 }
 
+invoke_model_pre_warm() {
+    # Pre-warms the model by polling for readiness and sending a minimal request.
+    # This compensates for Strata's lack of built-in model pre-warming support.
+    local server_url="$1"
+    local api_key_env="${2:-STRATA_API_KEY}"
+    local timeout_seconds="${3:-300}"
+    local poll_interval_seconds="${4:-2}"
+    
+    echo '[prewarm] Starting model pre-warming...'
+    
+    # Poll for readiness using strata status
+    local deadline=$((SECONDS + timeout_seconds))
+    local ready=0
+    
+    while [[ $SECONDS -lt $deadline ]]; do
+        local status_json
+        if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
+            local model_loaded
+            model_loaded=$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("snapshot",{}).get("model",{}).get("loaded",False))' 2>/dev/null || echo "False")
+            if [[ "$model_loaded" == "True" ]]; then
+                ready=1
+                break
+            fi
+        fi
+        sleep "$poll_interval_seconds"
+    done
+    
+    if [[ $ready -eq 0 ]]; then
+        echo "[prewarm] Model did not become ready within timeout; skipping warmup request." >&2
+        return 0
+    fi
+    
+    echo '[prewarm] Model is ready; sending warmup request...'
+    
+    # Send a minimal warmup request
+    local api_key="${!api_key_env:-}"
+    local auth_header=""
+    if [[ -n "$api_key" ]]; then
+        auth_header="Authorization: Bearer $api_key"
+    fi
+    
+    local body='{"model":"default","messages":[{"role":"user","content":"hi"}],"max_tokens":1,"temperature":0}'
+    
+    if command -v curl >/dev/null 2>&1; then
+        local response
+        if [[ -n "$auth_header" ]]; then
+            response=$(curl -s -X POST "$server_url/v1/chat/completions" \
+                -H "Content-Type: application/json" \
+                -H "$auth_header" \
+                -d "$body" \
+                --max-time 60 2>&1)
+        else
+            response=$(curl -s -X POST "$server_url/v1/chat/completions" \
+                -H "Content-Type: application/json" \
+                -d "$body" \
+                --max-time 60 2>&1)
+        fi
+        
+        if [[ $? -eq 0 ]]; then
+            echo '[prewarm] Warmup request completed successfully.'
+        else
+            echo "[prewarm] Warmup request failed: $response" >&2
+        fi
+    else
+        echo "[prewarm] curl not found; cannot send warmup request." >&2
+    fi
+    
+    return 0
+}
+
 for required in model context; do
     if [[ -z "$(cfg_get "$required")" ]]; then
         echo "Config file is missing required parameter: $required" >&2
@@ -848,6 +918,23 @@ if [[ $rc -eq 0 ]]; then
         echo "Attaching to the running model's console..."
         strata monitor --url "$monitor_url"
     fi
+    
+    # Pre-warm the model if configured. This compensates for Strata's lack of
+    # built-in model pre-warming by polling for readiness and sending a minimal
+    # request to initialize the model.
+    pre_warm="$(cfg_get preWarm)"
+    if [[ "$pre_warm" == "true" ]]; then
+        warmup_port="$port"
+        if [[ -z "$warmup_port" ]]; then
+            warmup_port=8080
+        fi
+        server_url="http://localhost:$warmup_port"
+        if [[ -n "$listen" ]]; then
+            server_url="http://$listen:$warmup_port"
+        fi
+        invoke_model_pre_warm "$server_url" "STRATA_API_KEY"
+    fi
+    
     rm -f -- "$launch_capture_file"
     exit 0
 fi

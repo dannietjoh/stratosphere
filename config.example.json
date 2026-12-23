@@ -4,6 +4,7 @@
   "context": "256k",
   "kv": "int8",
   "vision": "on",
+  "preWarm": true,
   "kv-resident": 32768,
   "expert-cache": "auto",
   "prefill": "auto",
