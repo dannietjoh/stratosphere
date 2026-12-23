@@ -724,13 +724,28 @@ invoke_model_pre_warm() {
     local timeout_seconds="${3:-300}"
     local poll_interval_seconds="${4:-2}"
     
-    # Check if the model is already ready; if so, skip pre-warming entirely.
+    # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
+    # A model is considered pre-warmed if it's loaded AND either:
+    # - The instance state is "ready", OR
+    # - It has processed at least one request (indicating it's actively serving)
     local status_json
     if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
-        local model_loaded
-        model_loaded=$(echo "$status_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("snapshot",{}).get("model",{}).get("loaded",False))' 2>/dev/null || echo "False")
-        if [[ "$model_loaded" == "True" ]]; then
-            echo '[prewarm] Model is already loaded; skipping pre-warming.'
+        local is_prewarmed
+        is_prewarmed=$(echo "$status_json" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    snap = d.get("snapshot", {})
+    is_loaded = snap.get("model", {}).get("loaded", False)
+    instance_state = snap.get("instance", {}).get("state", "")
+    request_count = snap.get("totals", {}).get("requests", 0)
+    is_ready = (instance_state == "ready") or (request_count > 0)
+    print("True" if (is_loaded and is_ready) else "False")
+except:
+    print("False")
+' 2>/dev/null || echo "False")
+        if [[ "$is_prewarmed" == "True" ]]; then
+            echo '[prewarm] Model is already loaded and ready; skipping pre-warming.'
             return 0
         fi
     fi
