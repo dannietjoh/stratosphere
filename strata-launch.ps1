@@ -12,7 +12,10 @@ param(
     # Print the launch plan and the engine-coverage report — including what a
     # swap would do if a launch failed the GPU check — without moving anything
     # and without launching.
-    [switch] $DryRun
+    [switch] $DryRun,
+
+    # Stop the running model instead of launching it.
+    [switch] $Stop
 )
 
 $configDir = 'D:\Strata\config'
@@ -32,6 +35,21 @@ foreach ($required in 'model', 'context') {
     if (-not $config.$required) {
         throw "Config file is missing required parameter: $required"
     }
+}
+
+# If -Stop is passed, stop the running model and exit.
+if ($Stop) {
+    $stopArgs = @('launch', '--stop')
+    if ($config.savePreset) {
+        $stopArgs += '--preset', $config.savePreset
+    }
+    Write-Host "Stopping the running model..."
+    & strata @stopArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to stop the model (exit code $LASTEXITCODE)."
+    }
+    Write-Host "Model stopped successfully."
+    return
 }
 
 # GPU selection: "gpu" accepts either card numbers ("0" or "0,1", passed

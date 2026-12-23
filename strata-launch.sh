@@ -63,6 +63,7 @@ config_arg=""
 console=0
 engine_swap=1
 dry_run=0
+stop=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -76,6 +77,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --dry-run)
             dry_run=1
+            shift
+            ;;
+        --stop)
+            stop=1
             shift
             ;;
         -h|--help)
@@ -798,6 +803,24 @@ for required in model context; do
         exit 1
     fi
 done
+
+# If --stop is passed, stop the running model and exit.
+if [[ $stop -eq 1 ]]; then
+    stop_args=(launch --stop)
+    save_preset="$(cfg_get savePreset)"
+    if [[ -n "$save_preset" ]]; then
+        stop_args+=(--preset "$save_preset")
+    fi
+    echo "Stopping the running model..."
+    strata "${stop_args[@]}"
+    rc=$?
+    if [[ $rc -ne 0 ]]; then
+        echo "Failed to stop the model (exit code $rc)." >&2
+        exit "$rc"
+    fi
+    echo "Model stopped successfully."
+    exit 0
+fi
 
 arguments=(launch --model "$(cfg_get model)" --context "$(cfg_get context)")
 
