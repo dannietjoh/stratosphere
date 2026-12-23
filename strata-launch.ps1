@@ -509,6 +509,31 @@ function Write-EngineStatusReport {
     Write-Host '[engine] dry run: the swap happens automatically only if a launch fails on the architecture of the configured GPU.'
 }
 
+function Test-ModelIsRunning {
+    # Checks if a model is already running at the given URL.
+    # Returns $true if the model is loaded and ready, $false otherwise.
+    param(
+        [string]$ServerUrl
+    )
+    
+    try {
+        $statusJson = & strata status --url $ServerUrl --json 2>$null | Out-String
+        if ($LASTEXITCODE -eq 0 -and $statusJson) {
+            $status = $statusJson | ConvertFrom-Json
+            $isLoaded = $status.snapshot.model.loaded -eq $true
+            $instanceState = $status.snapshot.instance.state
+            $requestCount = $status.snapshot.totals.requests
+            
+            # Model is running if loaded AND instance is ready
+            return ($isLoaded -and $instanceState -eq 'ready')
+        }
+    } catch {
+        # Ignore errors; assume not running
+    }
+    
+    return $false
+}
+
 function Invoke-ModelPreWarm {
     # Pre-warms the model by polling for readiness and sending a minimal request.
     # This compensates for Strata's lack of built-in model pre-warming support.
@@ -692,6 +717,38 @@ if ($DryRun) {
     return
 }
 
+# Determine the server URL for status checks and monitor attachment.
+$port = if ($config.port) { $config.port } else { 8080 }
+$serverUrl = if ($config.listen) {
+    "http://$($config.listen):$port"
+} else {
+    "http://localhost:$port"
+}
+
+# Check if the model is already running before launching.
+$modelIsRunning = Test-ModelIsRunning -ServerUrl $serverUrl
+
+if ($modelIsRunning) {
+    # Model is already running.
+    if ($Console) {
+        Write-Host "Model is already running. Attaching to console..."
+        & strata monitor --url $serverUrl
+        return
+    } else {
+        Write-Host "Model is already running at $serverUrl"
+        return
+    }
+}
+
+# Model is not running. If -Console is passed, ask the user if they want to launch.
+if ($Console) {
+    $response = Read-Host "Model is not running. Launch it now? (y/n)"
+    if ($response -notmatch '^[yY]') {
+        Write-Host 'Launch cancelled.'
+        return
+    }
+}
+
 # Launch, capturing the output so that a step-1 GPU-check failure (the installed
 # engine not covering the configured card) can be recognised and repaired, then
 # retried once. A steady-state launch succeeds and never touches the engine
@@ -701,33 +758,16 @@ $strataOutput = @()
 & strata @arguments 2>&1 | Tee-Object -Variable strataOutput
 $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
-    # When -Console is passed and the model was already running, strata prints
-    # "Already serving these choices; nothing was restarted." instead of opening
-    # the monitor. Detect this and attach to the running instance with strata
-    # monitor so the console opens as expected.
-    $outputText = @($strataOutput | Out-String)
-    if ($Console -and $outputText -match 'Already serving these choices') {
-        # Determine the port: use config value or default to 8080.
-        $port = if ($config.port) { $config.port } else { 8080 }
-        $monitorUrl = if ($config.listen) {
-            "http://$($config.listen):$port"
-        } else {
-            "http://localhost:$port"
-        }
-        Write-Host "Attaching to the running model's console..."
-        & strata monitor --url $monitorUrl
+    # If -Console is passed, attach to the monitor after successful launch.
+    if ($Console) {
+        Write-Host "Attaching to the model's console..."
+        & strata monitor --url $serverUrl
     }
     
     # Pre-warm the model if configured. This compensates for Strata's lack of
     # built-in model pre-warming by polling for readiness and sending a minimal
     # request to initialize the model.
     if ($config.preWarm) {
-        $port = if ($config.port) { $config.port } else { 8080 }
-        $serverUrl = if ($config.listen) {
-            "http://$($config.listen):$port"
-        } else {
-            "http://localhost:$port"
-        }
         Invoke-ModelPreWarm -ServerUrl $serverUrl -ApiKeyEnv 'STRATA_API_KEY'
     }
     

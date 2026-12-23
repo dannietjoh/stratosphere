@@ -716,6 +716,34 @@ write_engine_status_report() { # dry-run report of what the lazy swap would do f
     return 0
 }
 
+test_model_is_running() {
+    # Checks if a model is already running at the given URL.
+    # Returns 0 if the model is loaded and ready, 1 otherwise.
+    local server_url="$1"
+    
+    local status_json
+    if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
+        local is_running
+        is_running=$(echo "$status_json" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    snap = d.get("snapshot", {})
+    is_loaded = snap.get("model", {}).get("loaded", False)
+    instance_state = snap.get("instance", {}).get("state", "")
+    # Model is running if loaded AND instance is ready
+    print("True" if (is_loaded and instance_state == "ready") else "False")
+except:
+    print("False")
+' 2>/dev/null || echo "False")
+        if [[ "$is_running" == "True" ]]; then
+            return 0
+        fi
+    fi
+    
+    return 1
+}
+
 invoke_model_pre_warm() {
     # Pre-warms the model by polling for readiness and sending a minimal request.
     # This compensates for Strata's lack of built-in model pre-warming support.
@@ -938,6 +966,38 @@ if [[ $dry_run -eq 1 ]]; then
     exit 0
 fi
 
+# Determine the server URL for status checks and monitor attachment.
+warmup_port="$port"
+if [[ -z "$warmup_port" ]]; then
+    warmup_port=8080
+fi
+server_url="http://localhost:$warmup_port"
+if [[ -n "$listen" ]]; then
+    server_url="http://$listen:$warmup_port"
+fi
+
+# Check if the model is already running before launching.
+if test_model_is_running "$server_url"; then
+    # Model is already running.
+    if [[ $console -eq 1 ]]; then
+        echo "Model is already running. Attaching to console..."
+        strata monitor --url "$server_url"
+        exit 0
+    else
+        echo "Model is already running at $server_url"
+        exit 0
+    fi
+fi
+
+# Model is not running. If --console is passed, ask the user if they want to launch.
+if [[ $console -eq 1 ]]; then
+    read -p "Model is not running. Launch it now? (y/n) " -r response
+    if [[ ! "$response" =~ ^[yY] ]]; then
+        echo "Launch cancelled."
+        exit 0
+    fi
+fi
+
 # Launch, capturing the output so that a step-1 GPU-check failure (the installed
 # engine not covering the configured card) can be recognised and repaired, then
 # retried once. A steady-state launch succeeds and never touches the engine
@@ -950,22 +1010,10 @@ rc=${PIPESTATUS[0]}
 set -e
 
 if [[ $rc -eq 0 ]]; then
-    # When --console is passed and the model was already running, strata prints
-    # "Already serving these choices; nothing was restarted." instead of opening
-    # the monitor. Detect this and attach to the running instance with strata
-    # monitor so the console opens as expected.
-    if [[ $console -eq 1 ]] && grep -q 'Already serving these choices' "$launch_capture_file"; then
-        # Determine the port: use config value or default to 8080.
-        monitor_port="$port"
-        if [[ -z "$monitor_port" ]]; then
-            monitor_port=8080
-        fi
-        monitor_url="http://localhost:$monitor_port"
-        if [[ -n "$listen" ]]; then
-            monitor_url="http://$listen:$monitor_port"
-        fi
-        echo "Attaching to the running model's console..."
-        strata monitor --url "$monitor_url"
+    # If --console is passed, attach to the monitor after successful launch.
+    if [[ $console -eq 1 ]]; then
+        echo "Attaching to the model's console..."
+        strata monitor --url "$server_url"
     fi
     
     # Pre-warm the model if configured. This compensates for Strata's lack of
@@ -973,14 +1021,6 @@ if [[ $rc -eq 0 ]]; then
     # request to initialize the model.
     pre_warm="$(cfg_get preWarm)"
     if [[ "$pre_warm" == "true" ]]; then
-        warmup_port="$port"
-        if [[ -z "$warmup_port" ]]; then
-            warmup_port=8080
-        fi
-        server_url="http://localhost:$warmup_port"
-        if [[ -n "$listen" ]]; then
-            server_url="http://$listen:$warmup_port"
-        fi
         invoke_model_pre_warm "$server_url" "STRATA_API_KEY"
     fi
     

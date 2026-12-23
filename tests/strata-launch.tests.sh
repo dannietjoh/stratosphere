@@ -298,13 +298,15 @@ assert_contains 'passes --gpu' "$args" '--gpu 0'
 
 config='{"model":"q2_0","context":"256k","noTui":true}'
 path="$(new_config "$config")"
-run_launcher "$path" --console
+# Provide "y" input for the interactive prompt when --console is used
+echo "y" | run_launcher "$path" --console
 args="$(stub_args)"
 assert_eq 'exits 0 with --console' "$RC" '0'
 assert_not_contains 'suppresses --no-tui with --console' "$args" '--no-tui'
 
 path="$(new_config "$minimal_json")"
-run_launcher "$path" --console
+# Provide "y" input for the interactive prompt when --console is used
+echo "y" | run_launcher "$path" --console
 args="$(stub_args)"
 assert_eq 'exits 0 with --console and no noTui setting' "$RC" '0'
 assert_not_contains 'no --no-tui when config has none' "$args" '--no-tui'
@@ -314,7 +316,8 @@ config='{"model":"q2_0","context":"256k","port":18080,"listen":"192.168.1.11"}'
 path="$(new_config "$config")"
 export STRATA_STUB_ALREADY_SERVING=1
 rm -f "$TEST_TMP/stub-monitor-args.txt"
-run_launcher "$path" --console
+# Provide "y" input for the interactive prompt when --console is used
+echo "y" | run_launcher "$path" --console
 args="$(stub_args)"
 monitor_args="$(cat "$TEST_TMP/stub-monitor-args.txt" 2>/dev/null || echo '')"
 assert_eq 'attaches-to-monitor exits 0' "$RC" '0'
