@@ -725,8 +725,8 @@ invoke_model_pre_warm() {
     local poll_interval_seconds="${4:-2}"
     
     # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
-    # A model is considered pre-warmed if it's loaded AND either:
-    # - The instance state is "ready", OR
+    # A model is considered pre-warmed if it's loaded AND:
+    # - The instance state is "ready", AND
     # - It has processed at least one request (indicating it's actively serving)
     local status_json
     if status_json=$(strata status --url "$server_url" --json 2>/dev/null); then
@@ -739,7 +739,7 @@ try:
     is_loaded = snap.get("model", {}).get("loaded", False)
     instance_state = snap.get("instance", {}).get("state", "")
     request_count = snap.get("totals", {}).get("requests", 0)
-    is_ready = (instance_state == "ready") or (request_count > 0)
+    is_ready = (instance_state == "ready") and (request_count > 0)
     print("True" if (is_loaded and is_ready) else "False")
 except:
     print("False")

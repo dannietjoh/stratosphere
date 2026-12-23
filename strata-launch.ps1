@@ -520,8 +520,8 @@ function Invoke-ModelPreWarm {
     )
     
     # Check if the model is already ready and pre-warmed; if so, skip pre-warming entirely.
-    # A model is considered pre-warmed if it's loaded AND either:
-    # - The instance state is "ready", OR
+    # A model is considered pre-warmed if it's loaded AND:
+    # - The instance state is "ready", AND
     # - It has processed at least one request (indicating it's actively serving)
     try {
         $statusJson = & strata status --url $ServerUrl --json 2>$null | Out-String
@@ -531,7 +531,7 @@ function Invoke-ModelPreWarm {
             $instanceState = $status.snapshot.instance.state
             $requestCount = $status.snapshot.totals.requests
             
-            $isReady = ($instanceState -eq 'ready') -or ($requestCount -gt 0)
+            $isReady = ($instanceState -eq 'ready') -and ($requestCount -gt 0)
             
             if ($isLoaded -and $isReady) {
                 Write-Host '[prewarm] Model is already loaded and ready; skipping pre-warming.'
