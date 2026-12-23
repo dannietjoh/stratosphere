@@ -20,7 +20,7 @@ set -u
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/strata-launch.sh"
-EXAMPLE_CONFIG="$REPO_ROOT/config.example.json"
+EXAMPLE_CONFIG="$REPO_ROOT/config/config.example.json"
 
 PASS=0
 FAIL=0

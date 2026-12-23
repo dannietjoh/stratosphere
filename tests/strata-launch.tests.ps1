@@ -14,7 +14,7 @@
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $scriptPath = Join-Path $repoRoot 'strata-launch.ps1'
-$exampleConfigPath = Join-Path $repoRoot 'config.example.json'
+$exampleConfigPath = Join-Path $repoRoot 'config\config.example.json'
 
 # Write a config JSON to a temp file and return its path.
 function New-TestConfig {

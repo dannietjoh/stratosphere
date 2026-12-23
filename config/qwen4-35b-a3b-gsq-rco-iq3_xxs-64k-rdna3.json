@@ -1,0 +1,22 @@
+{
+  "family": "qwen4-35b-a3b",
+  "model": "gsq-rco-iq3_xxs",
+  "context": "64k",
+  "expert-cache": "auto",
+  "prefill": "auto",
+  "mtp": "on",
+  "vram-reserve-mib": 0,
+  "vision": "cpu",
+  "access": "lan",
+  "listen": "192.168.1.11",
+  "port": 18081,
+  "apiKeyEnv": "STRATA_API_KEY",
+  "savePreset": "qwen4-35b-a3b-gsq-rco-iq3_xxs-64k-rdna3",
+  "noTui": true,
+  "yes": true,
+  "gpu": "AMD Radeon RX 7600M XT",
+  "preWarm": true,
+  "env": {
+    "STRATA_ENGINE_BACKEND": "hip-rdna3"
+  }
+}
