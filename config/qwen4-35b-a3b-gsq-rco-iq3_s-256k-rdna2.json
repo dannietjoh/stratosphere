@@ -36,6 +36,6 @@
     "gpu_policy": "keep",
     "uma": false,
     "sd_cpp": "2988060",
-    "gpu": 0
+    "gpu": "AMD Radeon RX 7600M XT"
   }
 }

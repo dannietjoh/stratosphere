@@ -849,6 +849,47 @@ else
     bad 'throws when images is declared without family' "rc=$RC stderr=$(stderr_text)"
 fi
 
+# images.gpu accepts a GPU name: resolved through the same lookup as the
+# general gpu field (STRATA_DEVICE_EXE escape hatch -> fake strata-device).
+IMAGES_DEVICE_DIR="$TEST_TMP/images-components/engine/0.0.9-test"
+mkdir -p "$IMAGES_DEVICE_DIR"
+cat >"$IMAGES_DEVICE_DIR/strata-device" <<'DEVICE'
+#!/usr/bin/env bash
+echo "device 0: AMD Radeon RX 6950 XT"
+echo "  arch gfx1030, 16.0 GiB, wave32"
+exit 0
+DEVICE
+chmod +x "$IMAGES_DEVICE_DIR/strata-device"
+
+printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
+path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"AMD Radeon RX 6950 XT"}}')"
+export STRATA_DEVICE_EXE="$IMAGES_DEVICE_DIR/strata-device"
+run_launcher "$path"
+if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("gpu")==0 else 1)' "$images_installed" 2>/dev/null; then
+    ok 'resolves a GPU name in images.gpu to the card number'
+else
+    bad 'resolves a GPU name in images.gpu to the card number' "rc=$RC stderr=$(stderr_text)"
+fi
+
+# a numeric images.gpu string passes straight through, normalised to a number.
+path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"1"}}')"
+run_launcher "$path"
+if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("gpu")==1 else 1)' "$images_installed" 2>/dev/null; then
+    ok 'passes a numeric images.gpu straight through'
+else
+    bad 'passes a numeric images.gpu straight through' "rc=$RC stderr=$(stderr_text)"
+fi
+
+# an unmatchable name fails the launch with the resolution error.
+path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"NVIDIA RTX 4090"}}')"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"could not be resolved"* ]]; then
+    ok 'fails when images.gpu matches no card'
+else
+    bad 'fails when images.gpu matches no card' "rc=$RC stderr=$(stderr_text)"
+fi
+unset STRATA_DEVICE_EXE
+
 # dry-run prints the plan without touching the installed config or launching.
 printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
 dry_before="$(cat "$images_installed")"

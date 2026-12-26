@@ -808,6 +808,21 @@ Describe 'strata-launch.ps1' {
 
     Context 'Images section sync' {
 
+        BeforeAll {
+            # Fake strata-device for the images.gpu name-resolution tests:
+            # lists one card (device 0: AMD Radeon RX 6950 XT). A .cmd stub
+            # (a real .exe cannot be produced in a test), reached through the
+            # launcher's STRATA_DEVICE_EXE escape hatch.
+            $script:imagesComponents = Join-Path $env:TEMP ('strata-images-components-' + [guid]::NewGuid().ToString())
+            $imagesEngineDir = Join-Path $script:imagesComponents 'engine\0.0.9-test'
+            New-Item -ItemType Directory -Path $imagesEngineDir -Force | Out-Null
+            @(
+                '@echo device 0: AMD Radeon RX 6950 XT'
+                '@exit /b 0'
+            ) | Set-Content -LiteralPath (Join-Path $imagesEngineDir 'strata-device.cmd')
+            $env:STRATA_TEST_IMAGES_DEVICE = (Join-Path $imagesEngineDir 'strata-device.cmd')
+        }
+
         BeforeEach {
             # Sandbox install directory so the tests never touch the real
             # installed run configs on a developer machine.
@@ -819,6 +834,12 @@ Describe 'strata-launch.ps1' {
         AfterEach {
             Remove-Item Env:\STRATA_INSTALL_DIR -ErrorAction SilentlyContinue
             Remove-Item -Recurse -Force $script:imagesInstall -ErrorAction SilentlyContinue
+        }
+
+        AfterAll {
+            Remove-Item -Recurse -Force $script:imagesComponents -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_TEST_IMAGES_DEVICE -ErrorAction SilentlyContinue
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
         }
 
         It 'merges the images section into the installed run config' {
@@ -901,6 +922,54 @@ Describe 'strata-launch.ps1' {
             & $scriptPath $path -DryRun
             $after = Get-Content -LiteralPath $installed -Raw
             $after | Should Be $before
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'resolves a GPU name in images.gpu to the card number' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_IMAGES_DEVICE
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan'; gpu = 'AMD Radeon RX 6950 XT' }
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $merged = Get-Content -LiteralPath $installed -Raw | ConvertFrom-Json
+            $merged.images.gpu | Should Be 0
+            $merged.images.backend | Should Be 'vulkan'
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'passes a numeric images.gpu straight through (as a number)' {
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan'; gpu = '1' }
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $merged = Get-Content -LiteralPath $installed -Raw | ConvertFrom-Json
+            $merged.images.gpu | Should Be 1
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'fails when images.gpu matches no card' {
+            $env:STRATA_DEVICE_EXE = $env:STRATA_TEST_IMAGES_DEVICE
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan'; gpu = 'NVIDIA RTX 4090' }
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            { & $scriptPath $path } | Should Throw
+            Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
+            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }

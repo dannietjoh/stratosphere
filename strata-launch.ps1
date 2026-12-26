@@ -101,6 +101,23 @@ function Sync-ImagesSection {
         throw "The config declares an 'images' section but has no 'family': family is needed to locate the installed run config."
     }
 
+    # images.gpu accepts a GPU name just like the general "gpu" field: it is
+    # resolved to the card number the runtime reports (the same lookup the
+    # general field goes through — Resolve-GpuSelection) and the resolved
+    # number is what gets persisted, because images.py feeds it straight to
+    # GGML_VK_VISIBLE_DEVICES. Numbers and numeric lists pass straight
+    # through.
+    $images = $Config.images
+    if ($images.gpu -is [string]) {
+        try {
+            $resolvedGpu = Resolve-GpuSelection -Value $images.gpu
+        } catch {
+            throw "The images section's 'gpu' could not be resolved: $($_.Exception.Message)"
+        }
+        $images = $Config.images | ConvertTo-Json -Depth 32 | ConvertFrom-Json   # deep copy
+        if ($resolvedGpu -match '^\d+$') { $images.gpu = [int]$resolvedGpu } else { $images.gpu = $resolvedGpu }
+    }
+
     $installDir = Get-StrataInstallDir
     if (-not (Test-Path -LiteralPath $installDir -PathType Container)) {
         Write-Warning "[images] install directory not found ($installDir): nothing to sync. The images section applies once the model has been installed (run this launcher again afterwards)."
@@ -128,12 +145,12 @@ function Sync-ImagesSection {
 
     $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     if ($json.images) {
-        if (($json.images | ConvertTo-Json -Depth 32) -eq ($Config.images | ConvertTo-Json -Depth 32)) {
+        if (($json.images | ConvertTo-Json -Depth 32) -eq ($images | ConvertTo-Json -Depth 32)) {
             Write-Host "[images] installed run config already carries this images section ($path)."
             return
         }
     }
-    $json | Add-Member -NotePropertyName 'images' -NotePropertyValue $Config.images -Force
+    $json | Add-Member -NotePropertyName 'images' -NotePropertyValue $images -Force
     $tempPath = "$path.tmp"
     # UTF-8 without BOM: the file is read back by Strata's Python JSON loader.
     [System.IO.File]::WriteAllText($tempPath, ($json | ConvertTo-Json -Depth 32) + "`n", (New-Object System.Text.UTF8Encoding($false)))

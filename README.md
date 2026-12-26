@@ -246,8 +246,15 @@ Notes:
 - `backend: "vulkan"` is the documented backend for AMD GPUs on Windows: the
   driver JIT-compiles the diffusion shaders, so no GPU-specific HIP kernels
   are needed.
-- `gpu` is the **Vulkan** device index (not the HIP index the chat engine's
-  `gpu` uses); check `vulkaninfo --summary` for the ordering.
+- `gpu` accepts a GPU name or a card number. A name is resolved at launch
+  time with the same lookup as the general `gpu` field (the installed
+  engine's strata-device helper, falling back to a running server's device
+  snapshot) and the resolved number is what gets persisted — images.py feeds
+  it straight to `GGML_VK_VISIBLE_DEVICES`. The lookup reports the card
+  numbers the Strata runtime uses; `GGML_VK_VISIBLE_DEVICES` expects the
+  Vulkan enumeration order. On most machines both follow the physical device
+  order, but if diffusion lands on the wrong card, set `gpu` to the explicit
+  Vulkan index (`vulkaninfo --summary` lists it).
 - `gpu_policy: "keep"` never unloads the chat engine's card — required when a
   second card runs the chat model.
 

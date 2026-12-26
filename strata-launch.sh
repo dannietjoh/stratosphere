@@ -250,6 +250,21 @@ sync_images_section() { # $1: the images section as JSON
         echo "[images] error: the config declares an images section but has no family; family is needed to locate the installed run config." >&2
         return 1
     fi
+    # images.gpu accepts a GPU name just like the general gpu field: it is
+    # resolved to the card number the runtime reports (the same lookup the
+    # general field goes through — resolve_gpu_selection) and the resolved
+    # number is what gets persisted, because images.py feeds it straight to
+    # GGML_VK_VISIBLE_DEVICES. Numbers and numeric lists pass straight
+    # through.
+    local gpu_name resolved
+    gpu_name="$(printf '%s' "$images_json" | python3 -c 'import json,sys; c=json.load(sys.stdin); g=c.get("gpu"); print(g if isinstance(g, str) else "")')"
+    if [[ -n "$gpu_name" ]]; then
+        if ! resolved="$(resolve_gpu_selection "$gpu_name")"; then
+            echo "[images] error: the images section's gpu '$gpu_name' could not be resolved." >&2
+            return 1
+        fi
+        images_json="$(printf '%s' "$images_json" | IMAGES_GPU="$resolved" python3 -c 'import json,os,sys; c=json.load(sys.stdin); g=os.environ["IMAGES_GPU"]; c["gpu"]=int(g) if g.isdigit() else g; print(json.dumps(c, ensure_ascii=False))')"
+    fi
     # The installed run config is named strata-<tag>.json with tag = family tag
     # + model (lower case); the family tag is normally the family name itself.
     # When the straight guess is missing, fall back to any installed config
