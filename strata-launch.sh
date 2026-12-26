@@ -11,8 +11,8 @@
 #   ./strata-launch.sh <config> [--console]
 #
 # Config resolution:
-#   The config path must be absolute (POSIX "/..." or Windows-style
-#   "D:\..." / "D:/..."); it is used as-is.
+#   The config path is used as-is; relative paths resolve against the
+#   current working directory.
 #
 # Dependencies: bash 3.2+, python3 (YAML parsing), strata on PATH.
 
@@ -29,8 +29,8 @@ Launches a Strata model instance; all parameters are sourced from a YAML
 config file (the bash equivalent of strata-launch.ps1).
 
 Arguments:
-  <config>      Absolute path to the YAML config (POSIX "/..." or
-                Windows-style "D:\..." / "D:/..."); used as-is.
+  <config>      Path to the YAML config, used as-is (relative paths
+                resolve against the working directory).
 
 Options:
   --console          Force noTui off (launch with the console/TUI) regardless
@@ -104,15 +104,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$config_arg" ]]; then
-    echo "Error: an absolute config path is required." >&2
+    echo "Error: a config path is required." >&2
     usage >&2
     exit 2
 fi
 
-if [[ ! "$config_arg" == /* && ! "$config_arg" =~ ^[A-Za-z]:[\\/] ]]; then
-    echo "Config path must be absolute: $config_arg (POSIX /... or Windows D:\\...)" >&2
-    exit 2
-fi
 config_path="$config_arg"
 
 if [[ ! -f "$config_path" ]]; then

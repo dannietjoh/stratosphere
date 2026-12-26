@@ -179,8 +179,22 @@ Describe 'strata-launch.ps1' {
             { & $scriptPath $missing } | Should Throw
         }
 
-        It 'throws when the config path is not absolute' {
-            { & $scriptPath 'q2_0.yaml' } | Should Throw
+        It 'accepts a relative config path (resolved against the working directory)' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            # Split-Path cannot mix -LiteralPath with -Leaf on PS 5.1 (separate
+            # parameter sets), and a bare [Type]::Method($arg) token as a command
+            # argument is not evaluated there — evaluate the helpers first.
+            $dir = [System.IO.Path]::GetDirectoryName($path)
+            $leaf = [System.IO.Path]::GetFileName($path)
+            Push-Location -LiteralPath $dir
+            try {
+                & $scriptPath $leaf
+            } finally {
+                Pop-Location
+            }
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--model q2_0'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }
 

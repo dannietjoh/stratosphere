@@ -18,11 +18,8 @@ param(
     [switch] $Stop
 )
 
-# The config path is used as-is: it must be absolute (no config-dir fallback).
-if (-not [System.IO.Path]::IsPathRooted($ConfigPath)) {
-    throw "Config path must be absolute: $ConfigPath (e.g. D:\Strata\config\q2_0.yaml)"
-}
-
+# The config path is used as-is: relative paths resolve against the current
+# working directory.
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
     throw "Config file not found: $ConfigPath"
 }

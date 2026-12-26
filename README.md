@@ -6,20 +6,20 @@ Repository for launching and managing local Strata model instances.
 
 | Script | Description |
 |--------|-------------|
-| `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a YAML config file passed as an argument (absolute path). |
+| `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a YAML config file passed as an argument. |
 | `strata-launch.sh` | Bash equivalent of `strata-launch.ps1` for Linux, macOS and WSL. |
 
 ## Usage
 
 1. Create a YAML config file in `D:\Strata\config` (use `config.example.yaml` as a template), e.g. `D:\Strata\config\q2_0.yaml`. JSON configs are still accepted — JSON is a subset of the YAML this repo reads — but new configs are YAML.
-2. Run the script, passing the absolute path to the config file as an argument:
+2. Run the script, passing the config file path as an argument:
 
    ```powershell
    .\strata-launch.ps1 D:\Strata\config\q2_0.yaml
    ```
 
-   The config path must be absolute — the script uses it as-is, with no
-   config-directory fallback.
+   The config path is used as-is — relative paths resolve against the
+   working directory.
 
    An optional `-Console` switch can be passed to force `noTui` off — i.e., run
    with the TUI even when the config sets `noTui` to true:
@@ -51,12 +51,12 @@ config files. It requires `bash`, `python3` (for YAML config parsing —
 CLI on the `PATH`:
 
 ```bash
-./strata-launch.sh /mnt/d/Strata/config/q2_0.yaml        # absolute path required
-./strata-launch.sh /mnt/d/Strata/config/q2_0.yaml --console
+./strata-launch.sh /mnt/d/Strata/config/q2_0.yaml        # absolute path
+./strata-launch.sh q2_0.yaml --console                   # relative to the working directory
 ```
 
-The config path must be absolute — both launchers use it as-is, with no
-config-directory fallback. `--console` is the equivalent
+Both launchers use the config path as-is — relative paths resolve
+against the working directory. `--console` is the equivalent
 of PowerShell's `-Console` and forces `noTui` off. `--dry-run` and
 `--no-engine-swap` are the equivalents of PowerShell's `-DryRun` and
 `-NoEngineSwap`.

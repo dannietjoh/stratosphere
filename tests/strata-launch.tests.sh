@@ -347,14 +347,15 @@ else
 fi
 unset STRATA_STUB_ALREADY_SERVING
 
-# Test: rejects a config path that is not absolute (there is no config-dir
-# fallback any more — the path is used as-is).
-run_launcher 'relative-test.yaml'
-if [[ $RC -eq 2 ]] && [[ "$(stderr_text)" == *"Config path must be absolute"* ]]; then
-    ok 'rejects a non-absolute config path'
-else
-    bad 'rejects a non-absolute config path' "rc=$RC stderr=$(stderr_text)"
-fi
+# Test: accepts a config path relative to the working directory (the path is
+# used as-is — there is no config-dir fallback).
+printf 'model: q2_0\ncontext: 256k' >"$TEST_TMP/relative-test.yaml"
+cd "$TEST_TMP"
+run_launcher relative-test.yaml
+cd "$OLDPWD"
+args="$(stub_args)"
+assert_eq 'relative config path resolves against the working directory' "$RC" '0'
+assert_contains 'relative config passes --model' "$args" '--model q2_0'
 
 # --- Context: API key handling ---------------------------------------------
 
