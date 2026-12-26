@@ -156,6 +156,105 @@ def sd_cli_args(cfg: dict, job: dict, out_pattern: str, prompt_file: str) -> lis
     return cmd
 
 
+def parse_device_list(stdout: str) -> list[tuple[int, str]]:
+    """(index, name) from sd-cli --list-devices' stdout lines ("Vulkan0<TAB>AMD Radeon RX 7600M XT").  The index
+    is the one GGML_VK_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES filter by; the "CPU" line and
+    anything malformed are skipped."""
+    out = []
+    for line in stdout.splitlines():
+        m = re.fullmatch(r"\s*([A-Za-z]+)(\d+)\t(.+?)\s*", line)
+        if m:
+            out.append((int(m.group(2)), m.group(3).strip()))
+    return out
+
+
+def list_devices(exe: str) -> list[tuple[int, str]]:
+    """The GPU list sd-cli's backend enumerates, as (index, name) -- the same enumeration the visible-devices
+    variables filter.  Run without any visible-devices variable so every card is listed."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GGML_VK_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")}
+    try:
+        proc = subprocess.run([str(exe), "--list-devices"], capture_output=True, text=True,
+                              errors="replace", timeout=60, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SystemExit(f"could not run '{exe} --list-devices' to resolve the GPU name: {e}") from e
+    return parse_device_list(proc.stdout)
+
+
+def _match_gpu(name: str, devices: list[tuple[int, str]]) -> int:
+    """The index of the one card `name` identifies -- the launcher's lookup (strata-launch.ps1
+    Resolve-GpuSelection): exact match first (case-insensitive, whitespace-normalised), else a unique card whose
+    name contains what was asked for ("RX 6950 XT" inside "AMD Radeon RX 6950 XT").  SystemExit listing the
+    cards when it matches none or more than one."""
+    norm = re.sub(r"\s+", " ", name).strip().lower()
+
+    def clean(s: str) -> str:
+        return re.sub(r"\s+", " ", s).strip().lower()
+
+    exact = [d for d in devices if clean(d[1]) == norm]
+    if len(exact) == 1:
+        return exact[0][0]
+    partial = [d for d in devices if norm in clean(d[1])]
+    if len(partial) == 1:
+        return partial[0][0]
+    listing = "\n".join(f"  {i} = {n}" for i, n in devices)
+    raise SystemExit(f"GPU name '{name}' did not match exactly one card. Cards this PC has:\n{listing}\n"
+                     f"Set gpu to one of these names or to a card number.")
+
+
+def resolve_gpu(cfg: dict, say=print) -> None:
+    """cfg["gpu"]: a card number or a list of card numbers passes straight through; a name (or several,
+    comma-separated / a list) is resolved to its index here, the way the launcher resolves the images section's
+    gpu.  Resolves in place and logs it; refuses to start when a name matches none or more than one card."""
+    gpu = cfg.get("gpu")
+    if gpu is None:
+        return
+    if isinstance(gpu, bool):
+        raise SystemExit('gpu: a card number or a GPU name, not a boolean')
+    if isinstance(gpu, int):
+        return                                        # a card number: straight through
+    items = [str(x).strip() for x in gpu] if isinstance(gpu, (list, tuple)) \
+        else [p.strip() for p in str(gpu).split(",")]
+    items = [i for i in items if i]
+    if not items:
+        return
+    if all(re.fullmatch(r"\d+", i) for i in items):   # numbers (alone or comma-separated): straight through
+        nums = [int(i) for i in items]
+        cfg["gpu"] = nums[0] if len(nums) == 1 and not isinstance(gpu, (list, tuple)) else nums
+        return
+    devices = list_devices(cfg["exe"])
+    if not devices:
+        raise SystemExit(f"could not resolve GPU name(s) {items}: '{cfg['exe']} --list-devices' listed no GPUs. "
+                         f"Set gpu to a card number instead of a name.")
+    resolved = [_match_gpu(name, devices) for name in items]
+    cfg["gpu"] = resolved if isinstance(gpu, (list, tuple)) or len(resolved) > 1 else resolved[0]
+    say(f"[image-server] gpu {items} resolved to {cfg['gpu']}")
+
+
+def _user_env(name: str) -> str:
+    """A variable set at the Windows user level, for shells started before it was set (System Properties and
+    setx do not reach already-running processes, so a server launched from a stale shell would miss it)."""
+    if os.name != "nt" or not name:
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            value, _ = winreg.QueryValueEx(k, name)
+        return str(value)
+    except OSError:
+        return ""
+
+
+def resolve_api_key(cfg: dict) -> str:
+    """The bearer key for /v1/images/*: the config's "api_key", else the environment variable its "api_key_env"
+    names (the process environment first, then the Windows user level).  Empty means no auth."""
+    key = cfg.get("api_key") or ""
+    if not key:
+        var = cfg.get("api_key_env") or ""
+        key = os.environ.get(var, "") or _user_env(var)
+    return key
+
+
 def image_env(cfg: dict, base: dict | None = None) -> dict:
     """sd-cli's environment: the libraries its backend needs (setup's lib_dirs) first on the search path, the GPU
     to use when the config names one, and the config's own "env"."""
@@ -594,14 +693,16 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
 
-    gen = ImageServer(cfg)
-    problems = gen.missing()
+    problems = [str(cfg[k]) for k in ("exe", "diffusion_model", "vae", "llm")
+                if not Path(cfg.get(k) or "").exists()]
     if problems:
         for m in problems:
             print(f"[image-server] missing file: {m}", file=sys.stderr, flush=True)
         return 1
+    resolve_gpu(cfg)                       # names -> card numbers, in place (sd-cli --list-devices)
 
-    api_key = cfg.get("api_key") or os.environ.get(cfg.get("api_key_env") or "", "")
+    gen = ImageServer(cfg)
+    api_key = resolve_api_key(cfg)
     host = str(cfg.get("host") or "0.0.0.0")
     port = int(cfg.get("port") or 18081)
     try:

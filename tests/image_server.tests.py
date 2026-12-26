@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 from pathlib import Path
 
@@ -335,6 +336,103 @@ class ResponseTests(unittest.TestCase):
         st = gen.status()
         self.assertTrue(st["enabled"])
         self.assertEqual(st["jobs"], 0)
+
+
+class DeviceListTests(unittest.TestCase):
+    SAMPLE = ("Vulkan0\tAMD Radeon RX 7600M XT\n"
+              "Vulkan1\tAMD Radeon RX 6950 XT\n"
+              "Vulkan2\tAMD Radeon(TM) Graphics\n"
+              "CPU\tAMD Ryzen 7 9800X3D 8-Core Processor\n")
+
+    def test_parse(self):
+        self.assertEqual(isrv.parse_device_list(self.SAMPLE),
+                         [(0, "AMD Radeon RX 7600M XT"), (1, "AMD Radeon RX 6950 XT"),
+                          (2, "AMD Radeon(TM) Graphics")])          # the CPU line is skipped
+
+    def test_parse_skips_malformed(self):
+        self.assertEqual(isrv.parse_device_list("garbage\nVulkan0\tX\nnotab\tY\nCUDA1\tZ\n"),
+                         [(0, "X"), (1, "Z")])
+
+
+class GpuResolveTests(unittest.TestCase):
+    DEVICES = [(0, "AMD Radeon RX 7600M XT"), (1, "AMD Radeon RX 6950 XT"), (2, "AMD Radeon(TM) Graphics")]
+
+    def resolve(self, cfg):
+        with mock.patch.object(isrv, "list_devices", return_value=self.DEVICES):
+            isrv.resolve_gpu(cfg, say=lambda s: None)
+        return cfg
+
+    def test_numbers_pass_through(self):
+        self.assertEqual(self.resolve({"gpu": 1})["gpu"], 1)
+        self.assertEqual(self.resolve({"gpu": "0"})["gpu"], 0)
+        self.assertEqual(self.resolve({"gpu": "0, 1"})["gpu"], [0, 1])
+        self.assertEqual(self.resolve({"gpu": [0, 1]})["gpu"], [0, 1])
+
+    def test_absent(self):
+        cfg = {}
+        isrv.resolve_gpu(cfg, say=lambda s: None)
+        self.assertNotIn("gpu", cfg)
+
+    def test_exact_name(self):
+        self.assertEqual(self.resolve({"exe": "x", "gpu": "AMD Radeon RX 6950 XT"})["gpu"], 1)
+
+    def test_case_and_whitespace_insensitive(self):
+        self.assertEqual(self.resolve({"exe": "x", "gpu": "  amd  Radeon   rx 6950   xt "})["gpu"], 1)
+
+    def test_partial_unique(self):
+        self.assertEqual(self.resolve({"exe": "x", "gpu": "RX 6950 XT"})["gpu"], 1)
+
+    def test_partial_ambiguous_raises(self):
+        with self.assertRaises(SystemExit):
+            self.resolve({"exe": "x", "gpu": "AMD Radeon"})        # matches all three cards
+
+    def test_unknown_raises(self):
+        with self.assertRaises(SystemExit):
+            self.resolve({"exe": "x", "gpu": "GeForce RTX 4090"})
+
+    def test_no_devices_raises(self):
+        cfg = {"exe": "x", "gpu": "RX 6950 XT"}
+        with mock.patch.object(isrv, "list_devices", return_value=[]):
+            with self.assertRaises(SystemExit):
+                isrv.resolve_gpu(cfg, say=lambda s: None)
+
+    def test_name_list_and_commas(self):
+        self.assertEqual(self.resolve({"exe": "x", "gpu": ["RX 7600M XT", "RX 6950 XT"]})["gpu"], [0, 1])
+        self.assertEqual(self.resolve({"exe": "x", "gpu": "RX 7600M XT, RX 6950 XT"})["gpu"], [0, 1])
+
+    def test_logs_the_resolution(self):
+        seen = []
+        cfg = {"exe": "x", "gpu": "RX 7600M XT"}
+        with mock.patch.object(isrv, "list_devices", return_value=self.DEVICES):
+            isrv.resolve_gpu(cfg, say=seen.append)
+        self.assertTrue(any("resolved to 0" in s for s in seen))
+
+    def test_real_list_devices_output_shape(self):
+        # the exact stdout shape sd-cli produces on this PC (verified live), parsed end to end
+        raw = ("Vulkan0\tAMD Radeon RX 7600M XT\nVulkan1\tAMD Radeon RX 6950 XT\n"
+               "Vulkan2\tAMD Radeon(TM) Graphics\nCPU\tAMD Ryzen 7 9800X3D 8-Core Processor\n")
+        devices = isrv.parse_device_list(raw)
+        self.assertEqual(isrv._match_gpu("RX 7600M XT", devices), 0)
+        self.assertEqual(isrv._match_gpu("AMD Radeon RX 6950 XT", devices), 1)
+
+
+class ApiKeyTests(unittest.TestCase):
+    def test_cfg_key_wins(self):
+        self.assertEqual(isrv.resolve_api_key({"api_key": "k", "api_key_env": "X"}), "k")
+
+    def test_process_env(self):
+        with mock.patch.dict(os.environ, {"IMG_KEY": "from-env"}, clear=False):
+            self.assertEqual(isrv.resolve_api_key({"api_key_env": "IMG_KEY"}), "from-env")
+
+    def test_registry_fallback_when_process_env_missing(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(isrv, "_user_env", return_value="from-registry"):
+                self.assertEqual(isrv.resolve_api_key({"api_key_env": "IMG_KEY"}), "from-registry")
+
+    def test_nothing_configured(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch.object(isrv, "_user_env", return_value=""):
+                self.assertEqual(isrv.resolve_api_key({"api_key_env": "IMG_KEY"}), "")
 
 
 if __name__ == "__main__":

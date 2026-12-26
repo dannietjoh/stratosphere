@@ -43,7 +43,7 @@ image memory stays on the GPU between images — same as Strata's route.
 | `port`, `host` | Where to listen (default `18081`, `0.0.0.0`). |
 | `exe` | The `sd-cli` executable (Strata's setup builds it into `engine-image/`). |
 | `backend` | `vulkan` / `cuda` / `hip` / `cpu` — passed to sd-cli's backend selection via its env. |
-| `gpu` | The device index (or list) the backend sees, set as `GGML_VK_VISIBLE_DEVICES` / `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES`. **Names are not resolved here** — use an index (`sd-cli --list-devices` lists them; on the dev PC the RX 7600M XT is Vulkan device 0). |
+| `gpu` | A card number, a list of card numbers, or a GPU **name** (or several, comma-separated / a list). Names are resolved to indices at startup from `sd-cli --list-devices` — exact match first (case-insensitive, whitespace-normalised), else a unique card whose name contains what was asked for — and the resolution is logged; the server refuses to start if a name matches none or more than one card. The index is what `GGML_VK_VISIBLE_DEVICES` / `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES` filter by. On the dev PC: `AMD Radeon RX 7600M XT` (or just `RX 7600M XT`) → 0, `RX 6950 XT` → 1. |
 | `diffusion_model`, `vae`, `llm` | The three model files (Strata's `models/qwen-image-2.1-turbo/`). |
 | `args` | Extra fixed sd-cli arguments (the model card's: `--diffusion-fa`, Vulkan VAE tiling). |
 | `sigmas` | Override Turbo's sigma schedule (default: the 8-step one from the model card). |
@@ -52,7 +52,7 @@ image memory stays on the GPU between images — same as Strata's route.
 | `keep_files` | How many `response_format: url` PNGs to keep (default 64, oldest go). |
 | `out_dir` | Where stored images and job folders live (default: a temp folder). |
 | `flatten` | `false` skips the put-on-white step (images keep the model's transparency). |
-| `api_key` / `api_key_env` | Optional bearer auth for `/v1/images/*` (`/health` stays open). |
+| `api_key` / `api_key_env` | Optional bearer auth for `/v1/images/*` (`/health` and `/` stay open). `api_key_env` names an environment variable, read from the process environment first and then from the Windows user level — so a server launched from a stale shell still finds a variable set with `setx` or System Properties. |
 | `python` | The interpreter to run, when it is not on PATH. |
 
 ## Endpoints
