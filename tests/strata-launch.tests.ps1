@@ -47,22 +47,6 @@ function Get-FullConfig {
     }
 }
 
-# Creates a fake engine package under $Directory: metadata declaring the
-# architectures plus a payload file. Returns the package path.
-function New-TestEnginePackage {
-    param(
-        [string]$Directory,
-        [string]$Name,
-        [string[]]$Archs,
-        [string]$Payload = 'payload'
-    )
-    $path = Join-Path $Directory $Name
-    New-Item -ItemType Directory -Path $path -Force | Out-Null
-    @{ archs = $Archs } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $path 'engine-component.json')
-    Set-Content -LiteralPath (Join-Path $path 'payload.txt') -Value $Payload
-    return $path
-}
-
 Describe 'strata-launch.ps1' {
 
     BeforeAll {
@@ -88,35 +72,25 @@ Describe 'strata-launch.ps1' {
                 $global:LASTEXITCODE = 0
                 return
             }
-            # Lazy engine-swap tests: fail the first launch with an engine
-            # architecture error (STRATA_STUB_FAIL_TEXT) and succeed on the
-            # retry, so the launcher's swap-and-retry path can be exercised.
-            # STRATA_STUB_FAIL_ONCE enables it; the launch counter (always
-            # incremented on a launch) lets tests confirm how many times the
-            # launcher launched — a swap-and-retry path launches twice.
             if ($rest.Count -ge 1 -and $rest[0] -eq 'launch') {
-                $global:StrataStubLaunchCount = [int]$global:StrataStubLaunchCount + 1
-                if ($env:STRATA_STUB_FAIL_ONCE -and $global:StrataStubLaunchCount -eq 1) {
-                    if ($env:STRATA_STUB_FAIL_TEXT) {
-                        Write-Output $env:STRATA_STUB_FAIL_TEXT
-                    }
-                    $global:LASTEXITCODE = 6
-                    return
-                }
                 # Already-serving stub: print the "Already serving" message so
                 # tests can verify the launcher attaches to the monitor.
                 if ($env:STRATA_STUB_ALREADY_SERVING) {
                     Write-Output 'Already serving these choices; nothing was restarted.'
                 }
             }
-            $global:LASTEXITCODE = 0
+            # STRATA_STUB_EXIT makes the stub fail with a specific exit code,
+            # so tests can verify the launcher propagates it.
+            if ($env:STRATA_STUB_EXIT) {
+                $global:LASTEXITCODE = [int]$env:STRATA_STUB_EXIT
+            } else {
+                $global:LASTEXITCODE = 0
+            }
         }
-        $global:StrataStubLaunchCount = 0
         $env:STRATA_STUB_ARGS_FILE = $script:stubArgsFile
         $env:STRATA_STUB_MONITOR_ARGS_FILE = $script:stubMonitorArgsFile
-        # Point the launcher at an empty sandbox components directory so the
-        # engine-package check never reads or moves the real engine packages
-        # on a developer machine.
+        # Point the launcher at an empty sandbox components directory so GPU
+        # name lookup never runs the real machine's strata-device helper.
         $script:sandboxComponents = Join-Path $env:TEMP ('strata-sandbox-components-' + [guid]::NewGuid().ToString())
         $env:STRATA_COMPONENTS_DIR = $script:sandboxComponents
     }
@@ -126,8 +100,6 @@ Describe 'strata-launch.ps1' {
         Remove-Item Env:\STRATA_STUB_ARGS_FILE -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_MONITOR_ARGS_FILE -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
-        Remove-Item Env:\STRATA_STUB_FAIL_ONCE -ErrorAction SilentlyContinue
-        Remove-Item Env:\STRATA_STUB_FAIL_TEXT -ErrorAction SilentlyContinue
         Remove-Item Env:\STRATA_STUB_ALREADY_SERVING -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:stubArgsFile -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $script:stubMonitorArgsFile -Force -ErrorAction SilentlyContinue
@@ -267,7 +239,6 @@ Describe 'strata-launch.ps1' {
             $config['listen'] = '192.168.1.11'
             $path = New-TestConfig $config
             # Arm the stub to report "Already serving" on the next launch
-            $global:StrataStubLaunchCount = 0
             $env:STRATA_STUB_ALREADY_SERVING = '1'
             & $scriptPath $path -Console
             # Verify strata monitor was called with the correct URL
@@ -284,7 +255,6 @@ Describe 'strata-launch.ps1' {
             $config = Get-MinimalConfig
             $config['port'] = 18080
             $path = New-TestConfig $config
-            $global:StrataStubLaunchCount = 0
             $env:STRATA_STUB_ALREADY_SERVING = '1'
             # Remove the monitor args file if it exists from a previous test
             if ($env:STRATA_STUB_MONITOR_ARGS_FILE -and (Test-Path -LiteralPath $env:STRATA_STUB_MONITOR_ARGS_FILE)) {
@@ -331,6 +301,28 @@ Describe 'strata-launch.ps1' {
             [System.Environment]::GetEnvironmentVariable('STRATA_TEST_VAR_Y', 'Process') | Should Be 'yaml-value'
             [System.Environment]::SetEnvironmentVariable('STRATA_TEST_VAR_Y', $null, 'Process')
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'does not launch with -DryRun' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            { & $scriptPath $path -DryRun } | Should Not Throw
+            Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'propagates the strata exit code when the launch fails' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            $env:STRATA_STUB_EXIT = '42'
+            $caught = $null
+            try {
+                try { & $scriptPath $path } catch { $caught = $_ }
+            } finally {
+                Remove-Item Env:\STRATA_STUB_EXIT -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+            $null -ne $caught | Should Be $true
+            $caught.Exception.Message | Should Match 'exited with code 42'
         }
     }
 
@@ -610,247 +602,6 @@ Describe 'strata-launch.ps1' {
             $args | Should Not Match 'launch'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
             $env:STRATA_COMPONENTS_DIR = $env:STRATA_TEST_COMPONENTS
-        }
-    }
-
-    Context 'Engine package switching' {
-
-        BeforeAll {
-            # A sandbox with its own components and park directories plus a
-            # strata-device stub listing two cards (index 0 = gfx1030,
-            # index 1 = gfx1100), mirroring a two-generation AMD machine.
-            $script:swapRoot = Join-Path $env:TEMP ('strata-engine-swap-' + [guid]::NewGuid().ToString())
-            $script:swapComponents = Join-Path $script:swapRoot 'components'
-            $script:swapEngineRoot = Join-Path $script:swapComponents 'engine'
-            $script:swapPark = Join-Path $script:swapRoot 'parked'
-            $script:swapDeviceStub = Join-Path $script:swapRoot 'strata-device.cmd'
-            New-Item -ItemType Directory -Path $script:swapRoot -Force | Out-Null
-            @(
-                '@echo device 0: AMD Radeon RX 6950 XT'
-                '@echo   arch gfx1030, 16.0 GiB, wave32'
-                '@echo device 1: AMD Radeon RX 7900 XTX'
-                '@echo   arch gfx1100, 24.0 GiB, wave32'
-                '@exit /b 0'
-            ) | Set-Content -LiteralPath $script:swapDeviceStub
-            $env:STRATA_DEVICE_EXE = $script:swapDeviceStub
-            $env:STRATA_COMPONENTS_DIR = $script:swapComponents
-            $env:STRATA_ENGINE_PARK_DIR = $script:swapPark
-
-            # Make the stub fail the next launch with the step-1 GPU-check
-            # architecture refusal (which the launcher's text gate recognises)
-            # and succeed on the retry, so the lazy swap-and-retry path runs.
-            function global:Set-StubArchFailure {
-                $global:StrataStubLaunchCount = 0
-                $env:STRATA_STUB_FAIL_ONCE = '1'
-                $env:STRATA_STUB_FAIL_TEXT = 'The model could not be installed. AMD GPU 0 cannot be used. use one of: --gpu 1'
-            }
-        }
-
-        AfterAll {
-            Remove-Item -Recurse -Force $script:swapRoot -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_COMPONENTS_DIR -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_ENGINE_PARK_DIR -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_STUB_FAIL_ONCE -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_STUB_FAIL_TEXT -ErrorAction SilentlyContinue
-            Remove-Item Function:\Set-StubArchFailure -ErrorAction SilentlyContinue
-        }
-
-        BeforeEach {
-            # Every test starts from an empty engine and park directory and a
-            # stub that succeeds; tests that need a failing launch opt in with
-            # Set-StubArchFailure.
-            Remove-Item -Recurse -Force $script:swapComponents, $script:swapPark -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Path $script:swapEngineRoot -Force | Out-Null
-            New-Item -ItemType Directory -Path $script:swapPark -Force | Out-Null
-            Remove-Item Env:\STRATA_STUB_FAIL_ONCE -ErrorAction SilentlyContinue
-            Remove-Item Env:\STRATA_STUB_FAIL_TEXT -ErrorAction SilentlyContinue
-            $global:StrataStubLaunchCount = 0
-        }
-
-        It 'launches unchanged when the installed package covers the card' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '1'
-            $path = New-TestConfig $config
-            & $scriptPath $path
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapPark '0.0.9-test-rdna3') | Should Be $false
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 1'
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'swaps in a parked package that covers the card after the launch fails' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            & $scriptPath $path
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $false
-            Test-Path -LiteralPath (Join-Path $script:swapPark '0.0.9-test-rdna3') | Should Be $true
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 0'
-            $global:StrataStubLaunchCount | Should Be 2   # failed once, retried once
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'parks an installed package that does not cover the card after the launch fails' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '1'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            & $scriptPath $path
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            Test-Path -LiteralPath (Join-Path $script:swapPark '0.0.9-test-rdna2') | Should Be $true
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 1'
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'does not swap when the launch fails for a reason that is not the engine' {
-            # Coverage is bad (rdna3 cannot serve GPU 0 / gfx1030) but the
-            # failure text is a runtime error, so the launcher must not swap.
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            $global:StrataStubLaunchCount = 0
-            $env:STRATA_STUB_FAIL_ONCE = '1'
-            $env:STRATA_STUB_FAIL_TEXT = 'The server failed to start: port 18080 is already in use.'
-            $caught = $null
-            try { & $scriptPath $path } catch { $caught = $_ }
-            $null -ne $caught | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            Test-Path -LiteralPath (Join-Path $script:swapPark '0.0.9-test-rdna2') | Should Be $true
-            $global:StrataStubLaunchCount | Should Be 1   # no retry: not an engine failure
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'replaces an identical same-named package at the destination' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            & $scriptPath $path
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapPark '0.0.9-test-rdna3') | Should Be $true
-            @(Get-ChildItem -LiteralPath $script:swapPark -Directory).Count | Should Be 1
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'refuses a same-named package at the destination with different content' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') -Payload 'different' | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            $caught = $null
-            try { & $scriptPath $path } catch { $caught = $_ }
-            $null -ne $caught | Should Be $true
-            $caught.Exception.Message | Should Match 'different package named'
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            # The launch was attempted (and failed) before the repair refused.
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 0'
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'fails with guidance when no package covers the card' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            $caught = $null
-            try { & $scriptPath $path } catch { $caught = $_ }
-            $null -ne $caught | Should Be $true
-            $caught.Exception.Message | Should Match 'No engine package covers'
-            $caught.Exception.Message | Should Match 'hip-rdna2'
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'does not swap with -NoEngineSwap even when the launch fails on the GPU' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            $caught = $null
-            try { & $scriptPath $path -NoEngineSwap } catch { $caught = $_ }
-            $null -ne $caught | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 0'
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'does not move or launch with -DryRun' {
-            New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101') | Out-Null
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
-            & $scriptPath $path -DryRun
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'skips the swap when an installed package declares no architectures' {
-            $dir = Join-Path $script:swapEngineRoot '0.0.9-test-unknown'
-            New-Item -ItemType Directory -Path $dir -Force | Out-Null
-            Set-Content -LiteralPath (Join-Path $dir 'payload.txt') -Value 'payload'
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            $caught = $null
-            try { & $scriptPath $path } catch { $caught = $_ }
-            $null -ne $caught | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-unknown') | Should Be $true
-            Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            (Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw) | Should Match '--gpu 0'
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-        }
-
-        It 'refuses to move a package a running process is started from' {
-            $package = New-TestEnginePackage $script:swapEngineRoot '0.0.9-test-rdna3' @('gfx1100', 'gfx1101')
-            New-TestEnginePackage $script:swapPark '0.0.9-test-rdna2' @('gfx1030', 'gfx1031', 'gfx1032') | Out-Null
-            $fakeExe = Join-Path $package 'busy.exe'
-            Copy-Item -LiteralPath $env:ComSpec -Destination $fakeExe
-            $config = Get-MinimalConfig
-            $config['gpu'] = '0'
-            $path = New-TestConfig $config
-            Set-StubArchFailure
-            # A process whose executable lives inside the package blocks the move.
-            $busy = Start-Process -FilePath $fakeExe -ArgumentList '/c', 'ping', '-n', '30', '127.0.0.1' -WindowStyle Hidden -PassThru
-            Start-Sleep -Milliseconds 500
-            try {
-                $caught = $null
-                try { & $scriptPath $path } catch { $caught = $_ }
-                $null -ne $caught | Should Be $true
-                $caught.Exception.Message | Should Match 'running from it'
-                Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna3') | Should Be $true
-                Test-Path -LiteralPath (Join-Path $script:swapEngineRoot '0.0.9-test-rdna2') | Should Be $false
-            } finally {
-                Stop-Process -Id $busy.Id -Force -ErrorAction SilentlyContinue
-            }
-            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }
 

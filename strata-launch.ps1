@@ -5,13 +5,8 @@ param(
     # Force noTui off (launch with the console/TUI) regardless of the config.
     [switch] $Console,
 
-    # Skip the lazy engine-package swap that repairs the installed main engine
-    # when a launch fails the step-1 GPU check (see Get-EnginePackageStatus).
-    [switch] $NoEngineSwap,
-
-    # Print the launch plan and the engine-coverage report — including what a
-    # swap would do if a launch failed the GPU check — without moving anything
-    # and without launching.
+    # Print what the launch would do (e.g. an images-section sync) without
+    # launching or touching any files.
     [switch] $DryRun,
 
     # Stop the running model instead of launching it.
@@ -293,317 +288,6 @@ function Resolve-GpuSelection {
     throw "GPU name '$trimmed' did not match exactly one card. Cards Strata can see:`n$listing`nSet gpu to one of these names or to a card number."
 }
 
-# --- Main engine package switching (lazy) -----------------------------------
-# The step-1 GPU check runs the main engine package Strata resolves from
-# components\engine\, and engine packages are built per AMD generation: an
-# rdna2 package covers gfx1030-1032, an rdna3 package gfx1100-1102/1151. The
-# check only runs when a model is actually being installed or reconfigured —
-# re-launching a model that is already installed skips it — and shape models
-# (Qwen4, Inkling) run on their own self-contained shape engines, so the main
-# engine's architecture only matters at that setup step.
-#
-# The launcher therefore swaps engines lazily: it launches first and only acts
-# when strata fails the step-1 GPU check because no installed engine package
-# covers the configured card. Packages that do not cover are "parked" (moved
-# to a park directory — default <components>\..\parked, override with
-# STRATA_ENGINE_PARK_DIR) and a package that covers is moved in, then the
-# launch is retried once. Steady-state launches succeed and never touch the
-# engine packages. Packages are never deleted; a same-named package already at
-# the destination is only replaced when it is an identical copy, and a package
-# a running process is started from is never moved.
-
-function Get-EngineParkDir {
-    if ($env:STRATA_ENGINE_PARK_DIR) {
-        return $env:STRATA_ENGINE_PARK_DIR
-    }
-    $componentsDir = Get-StrataComponentsDir
-    # Path.GetDirectoryName avoids Split-Path, whose -LiteralPath set cannot be
-    # combined with -Parent on Windows PowerShell 5.1.
-    $parentDir = [System.IO.Path]::GetDirectoryName($componentsDir)
-    return (Join-Path $parentDir 'parked')
-}
-
-function Get-EnginePackages {
-    param([string]$Root)
-    if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
-        return @()
-    }
-    return @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue)
-}
-
-function Get-EnginePackageArchs {
-    # The architectures a package declares for itself (engine-component.json,
-    # falling back to BUILD.json), or $null when it declares none.
-    param([string]$PackageDir)
-    foreach ($meta in 'engine-component.json', 'BUILD.json') {
-        $path = Join-Path $PackageDir $meta
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            continue
-        }
-        try {
-            $json = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json
-        } catch {
-            continue
-        }
-        $archs = @($json.archs) | Where-Object { $_ } | ForEach-Object { "$_" }
-        if ($archs.Count -gt 0) {
-            return $archs
-        }
-    }
-    return $null
-}
-
-function Test-EnginePackageCovers {
-    param(
-        [string]$PackageDir,
-        [string[]]$Archs
-    )
-    $packageArchs = Get-EnginePackageArchs $PackageDir
-    if ($null -eq $packageArchs) {
-        return $false
-    }
-    foreach ($arch in $Archs) {
-        if ($packageArchs -notcontains $arch) {
-            return $false
-        }
-    }
-    return $true
-}
-
-function Get-RunningProcesses {
-    # Snapshot of every process with an executable path, used to refuse moving
-    # a package a running server is started from.
-    $processes = @()
-    foreach ($process in @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)) {
-        if ($process.ExecutablePath) {
-            $processes += [pscustomobject]@{
-                id   = $process.ProcessId
-                name = $process.Name
-                path = $process.ExecutablePath
-            }
-        }
-    }
-    return $processes
-}
-
-function Find-ProcessUsingDirectory {
-    param(
-        [string]$Directory,
-        [object[]]$Processes
-    )
-    $prefix = [System.IO.Path]::GetFullPath($Directory).TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
-    foreach ($process in $Processes) {
-        if ($process.path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-            return $process
-        }
-    }
-    return $null
-}
-
-function Move-EnginePackage {
-    param(
-        [string]$PackageDir,
-        [string]$DestinationRoot,
-        [object[]]$Processes
-    )
-    $name = (Get-Item -LiteralPath $PackageDir).Name
-    $user = Find-ProcessUsingDirectory $PackageDir $Processes
-    if ($user) {
-        throw "Cannot move engine package '$name': process $($user.id) ($($user.name)) is running from it ($($user.path)). Stop that Strata instance first, or pass -NoEngineSwap to skip the engine check."
-    }
-    $destination = Join-Path $DestinationRoot $name
-    if (Test-Path -LiteralPath $destination) {
-        # A package with the same name is already at the destination. Replace
-        # it only when it is an identical copy (same files, same sizes) — e.g.
-        # the parked duplicate of a package that is also installed. Anything
-        # else is reported instead of guessed at.
-        $source = Get-ChildItem -LiteralPath $PackageDir -Recurse -File -ErrorAction SilentlyContinue |
-            Measure-Object -Property Length -Sum
-        $existing = Get-ChildItem -LiteralPath $destination -Recurse -File -ErrorAction SilentlyContinue |
-            Measure-Object -Property Length -Sum
-        if ($source.Count -eq $existing.Count -and $source.Sum -eq $existing.Sum) {
-            Remove-Item -LiteralPath $destination -Recurse -Force
-        } else {
-            throw "Cannot move engine package '$name' to '$DestinationRoot': a different package named '$name' is already there. Move or rename it first."
-        }
-    }
-    if (-not (Test-Path -LiteralPath $DestinationRoot -PathType Container)) {
-        New-Item -ItemType Directory -Path $DestinationRoot -Force | Out-Null
-    }
-    Move-Item -LiteralPath $PackageDir -Destination $DestinationRoot -ErrorAction Stop
-}
-
-function Test-EngineFailureText {
-    # True when strata's output reads like the step-1 GPU check refusing the
-    # card because the installed engine was not compiled for its architecture
-    # — the failure a launch hits when no installed engine package covers the
-    # configured GPU. The wording is Strata's, so several phrasings are matched.
-    # A launch that fails for any other reason (a port in use, a model crash)
-    # does not match and therefore never triggers a swap.
-    param([string]$Text)
-    if (-not $Text) {
-        return $false
-    }
-    $lower = $Text.ToLower()
-    return ($lower.Contains('not an architecture this strata engine was compiled for') -or
-            $lower.Contains('cannot be used') -or
-            $lower.Contains('could not be installed'))
-}
-
-function New-EngineStatus {
-    # Builds the status object Get-EnginePackageStatus returns.
-    param(
-        [string]$Action,
-        [bool]$Skip = $false,
-        [string]$SkipReason = '',
-        [string[]]$Wanted = @(),
-        [string]$WantedDesc = '',
-        [object[]]$Installed = @(),
-        [object[]]$Parked = @(),
-        [object[]]$CoveringInstalled = @(),
-        [object[]]$CoveringParked = @(),
-        [object]$Chosen = $null,
-        [string]$EngineRoot = '',
-        [string]$ParkDir = ''
-    )
-    return [pscustomobject]@{
-        Action = $Action; Skip = $Skip; SkipReason = $SkipReason; Wanted = $Wanted; WantedDesc = $WantedDesc
-        Installed = $Installed; Parked = $Parked; CoveringInstalled = $CoveringInstalled
-        CoveringParked = $CoveringParked; Chosen = $Chosen; EngineRoot = $EngineRoot; ParkDir = $ParkDir
-    }
-}
-
-function Get-EnginePackageStatus {
-    # Analysis only (moves nothing): resolves the configured card(s) to
-    # architectures and compares them with the installed and parked engine
-    # packages. The returned Action says what a repair would do:
-    #   none              every installed package covers the card(s)
-    #   park-noncovering  some cover; park the rest so the resolver keeps one that covers
-    #   install-parked    none installed cover; move a covering one in from the park
-    #   nothing-covers    installed packages exist but none covers, and none parked either
-    #   no-packages       nothing installed and nothing parked covers
-    #   skip              the check cannot be performed (no GPU list / arch / unknown-arch package)
-    # Only a GPU that is not a card Strata can see is a hard error.
-    param([int[]]$GpuIndices)
-    $devices = Get-StrataDeviceList
-    if (-not $devices) {
-        return New-EngineStatus -Action 'skip' -Skip $true -SkipReason 'no GPU list is available (no engine package ships strata-device and no Strata instance is running).'
-    }
-    $wanted = @()
-    $wantedDesc = ''
-    foreach ($index in $GpuIndices) {
-        $device = @($devices | Where-Object { $_.index -eq $index }) | Select-Object -First 1
-        if (-not $device) {
-            $listing = ($devices | ForEach-Object { "  $($_.index) = $($_.name)" }) -join "`n"
-            throw "GPU $index is not a card Strata can see.`nCards Strata can see:`n$listing"
-        }
-        if (-not $device.arch) {
-            return New-EngineStatus -Action 'skip' -Skip $true -SkipReason "no architecture is reported for GPU $index ($($device.name))." -Wanted $wanted -WantedDesc $wantedDesc
-        }
-        if ($wanted -notcontains $device.arch) {
-            $wanted += $device.arch
-        }
-        $entry = "GPU $index ($($device.name)): $($device.arch)"
-        if ($wantedDesc) {
-            $wantedDesc += '; '
-        }
-        $wantedDesc += $entry
-    }
-
-    $componentsDir = Get-StrataComponentsDir
-    $engineRoot = Join-Path $componentsDir 'engine'
-    $parkDir = Get-EngineParkDir
-    $installed = Get-EnginePackages $engineRoot
-    $parked = Get-EnginePackages $parkDir
-
-    # A package that declares no architectures cannot be verified against the
-    # card; do not guess.
-    foreach ($package in $installed) {
-        if ($null -eq (Get-EnginePackageArchs $package.FullName)) {
-            return New-EngineStatus -Action 'skip' -Skip $true -SkipReason "installed package '$($package.Name)' declares no architectures." -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -EngineRoot $engineRoot -ParkDir $parkDir
-        }
-    }
-
-    $coveringInstalled = @($installed | Where-Object { Test-EnginePackageCovers -PackageDir $_.FullName -Archs $wanted })
-    $coveringParked = @($parked | Where-Object { Test-EnginePackageCovers -PackageDir $_.FullName -Archs $wanted })
-
-    if ($installed.Count -gt 0 -and $coveringInstalled.Count -eq $installed.Count) {
-        return New-EngineStatus -Action 'none' -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -CoveringInstalled $coveringInstalled -CoveringParked $coveringParked -EngineRoot $engineRoot -ParkDir $parkDir
-    }
-    if ($coveringInstalled.Count -gt 0) {
-        $chosen = $coveringInstalled | Sort-Object { Get-FolderVersion $_.Name } -Descending | Select-Object -First 1
-        return New-EngineStatus -Action 'park-noncovering' -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -CoveringInstalled $coveringInstalled -CoveringParked $coveringParked -Chosen $chosen -EngineRoot $engineRoot -ParkDir $parkDir
-    }
-    if ($coveringParked.Count -gt 0) {
-        $chosen = $coveringParked | Sort-Object { Get-FolderVersion $_.Name } -Descending | Select-Object -First 1
-        return New-EngineStatus -Action 'install-parked' -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -CoveringInstalled $coveringInstalled -CoveringParked $coveringParked -Chosen $chosen -EngineRoot $engineRoot -ParkDir $parkDir
-    }
-    if ($installed.Count -eq 0) {
-        return New-EngineStatus -Action 'no-packages' -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -EngineRoot $engineRoot -ParkDir $parkDir
-    }
-    return New-EngineStatus -Action 'nothing-covers' -Wanted $wanted -WantedDesc $wantedDesc -Installed $installed -Parked $parked -EngineRoot $engineRoot -ParkDir $parkDir
-}
-
-function Repair-EnginePackages {
-    # Performs the move a 'park-noncovering' or 'install-parked' status calls
-    # for (see Get-EnginePackageStatus). Packages are only moved, never deleted;
-    # Move-EnginePackage enforces the in-use and identical-copy rails.
-    param([object]$Status)
-    $processes = Get-RunningProcesses
-    if ($Status.Action -eq 'park-noncovering') {
-        foreach ($package in $Status.Installed) {
-            if ($package.FullName -ne $Status.Chosen.FullName) {
-                Move-EnginePackage -PackageDir $package.FullName -DestinationRoot $Status.ParkDir -Processes $processes
-                Write-Host "[engine] parked '$($package.Name)' (not kept: the installed set keeps '$($Status.Chosen.Name)', which covers $($Status.WantedDesc))"
-            }
-        }
-        return
-    }
-    if ($Status.Action -eq 'install-parked') {
-        foreach ($package in $Status.Installed) {
-            Move-EnginePackage -PackageDir $package.FullName -DestinationRoot $Status.ParkDir -Processes $processes
-            Write-Host "[engine] parked '$($package.Name)' (does not cover $($Status.WantedDesc))"
-        }
-        Move-EnginePackage -PackageDir $Status.Chosen.FullName -DestinationRoot $Status.EngineRoot -Processes $processes
-        Write-Host "[engine] installed '$($Status.Chosen.Name)' (covers $($Status.WantedDesc))"
-    }
-}
-
-function Write-EngineStatusReport {
-    # Dry-run report of what the lazy swap would do for the configured
-    # card(s) if a launch were to fail on their architecture.
-    param([object]$Status)
-    if ($Status.Skip) {
-        Write-Host "[engine] dry run: the check would be skipped ($($Status.SkipReason))"
-        return
-    }
-    switch ($Status.Action) {
-        'none' {
-            Write-Host "[engine] dry run: installed packages cover $($Status.WantedDesc); no swap would be needed."
-        }
-        'park-noncovering' {
-            foreach ($package in $Status.Installed) {
-                if ($package.FullName -ne $Status.Chosen.FullName) {
-                    Write-Host "[engine] dry run: would park '$($package.Name)' (does not cover $($Status.WantedDesc))"
-                }
-            }
-        }
-        'install-parked' {
-            foreach ($package in $Status.Installed) {
-                Write-Host "[engine] dry run: would park '$($package.Name)' (does not cover $($Status.WantedDesc))"
-            }
-            Write-Host "[engine] dry run: would install '$($Status.Chosen.Name)' (covers $($Status.WantedDesc)) from '$($Status.ParkDir)'"
-        }
-        'nothing-covers' {
-            Write-Host "[engine] dry run: no package covers $($Status.WantedDesc); a launch on this GPU would fail the engine check. Install one (for AMD: strata update --backend hip-rdna2 or hip-rdna3)."
-        }
-        'no-packages' {
-            Write-Host "[engine] dry run: no engine package is installed and none in '$($Status.ParkDir)' covers $($Status.WantedDesc)."
-        }
-    }
-    Write-Host '[engine] dry run: the swap happens automatically only if a launch fails on the architecture of the configured GPU.'
-}
-
 function Test-ModelIsRunning {
     # Checks if a model is already running at the given URL.
     # Returns $true if the model is loaded and ready, $false otherwise.
@@ -803,19 +487,10 @@ if ($config.noTui -and -not $Console) {
 if ($config.yes) {
     $arguments += '--yes'
 }
-$gpuIndices = $null
 if ($null -ne $config.gpu -and -not [string]::IsNullOrWhiteSpace([string]$config.gpu)) {
     $gpuSelection = Resolve-GpuSelection ([string]$config.gpu)
     $arguments += '--gpu', $gpuSelection
-    # Remember the card(s) so a failed launch can be repaired: the engine
-    # package is only swapped after strata reports the step-1 GPU-check failure
-    # (see the lazy engine-swap note above), never before a successful launch.
-    $gpuIndices = @(($gpuSelection -split ',') | ForEach-Object { [int]$_ })
 }
-# A GPU is configured when the index list is non-empty — test membership
-# explicitly, because card 0 is valid and PowerShell treats the array @(0)
-# as falsy in a boolean context (which would wrongly skip the engine check).
-$gpuConfigured = ($null -ne $gpuIndices -and $gpuIndices.Count -gt 0)
 if ($config.kv) {
     $arguments += '--kv', $config.kv
 }
@@ -843,11 +518,6 @@ if ($config.env) {
 }
 
 if ($DryRun) {
-    if ($gpuConfigured) {
-        Write-EngineStatusReport -Status (Get-EnginePackageStatus -GpuIndices $gpuIndices)
-    } else {
-        Write-Host 'Dry run: no gpu is configured; the engine check would not apply.'
-    }
     Write-Host 'Dry run: nothing launched.'
     return
 }
@@ -877,20 +547,23 @@ if ($modelIsRunning) {
 
 # Model is not running. If -Console is passed, ask the user if they want to launch.
 if ($Console) {
-    $response = Read-Host "Model is not running. Launch it now? (y/n)"
+    $response = $null
+    try {
+        $response = Read-Host "Model is not running. Launch it now? (y/n)"
+    } catch {
+        # Read-Host is unavailable in non-interactive hosts (CI, services,
+        # scheduled tasks); there the explicit -Console already answers the
+        # question, so launch without asking.
+        $response = 'y'
+    }
     if ($response -notmatch '^[yY]') {
         Write-Host 'Launch cancelled.'
         return
     }
 }
 
-# Launch, capturing the output so that a step-1 GPU-check failure (the installed
-# engine not covering the configured card) can be recognised and repaired, then
-# retried once. A steady-state launch succeeds and never touches the engine
-# packages; the swap is the repair for a first setup that the installed engine
-# cannot serve, not something done before every launch.
-$strataOutput = @()
-& strata @arguments 2>&1 | Tee-Object -Variable strataOutput
+# Launch the model.
+& strata @arguments
 $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
     # If -Console is passed, attach to the monitor after successful launch.
@@ -909,39 +582,4 @@ if ($exitCode -eq 0) {
     return
 }
 
-$failureText = @($strataOutput | Out-String)
-if ($NoEngineSwap -or -not $gpuConfigured -or -not (Test-EngineFailureText $failureText)) {
-    throw "Strata exited with code $exitCode."
-}
-
-# The launch failed on the GPU check; make the installed engine packages cover
-# the configured card(s), then retry the launch once.
-$status = Get-EnginePackageStatus -GpuIndices $gpuIndices
-if ($status.Skip) {
-    Write-Warning "Engine repair skipped: $($status.SkipReason)"
-    throw "Strata exited with code $exitCode."
-}
-if ($status.Action -eq 'none') {
-    throw "Strata exited with code $exitCode."    # coverage is fine: not an engine problem
-}
-if ($status.Action -eq 'nothing-covers' -or $status.Action -eq 'no-packages') {
-    $installedListing = ($status.Installed | ForEach-Object {
-        '  {0} ({1})' -f $_.Name, ((Get-EnginePackageArchs $_.FullName) -join ', ')
-    }) -join "`n"
-    $parkedListing = if ($status.Parked.Count -gt 0) {
-        ($status.Parked | ForEach-Object {
-            '  {0} ({1})' -f $_.Name, ((Get-EnginePackageArchs $_.FullName) -join ', ')
-        }) -join "`n"
-    } else {
-        '  (none)'
-    }
-    throw "Strata exited with code $exitCode. No engine package covers $($status.WantedDesc).`nInstalled packages:`n$installedListing`nParked packages:`n$parkedListing`nInstall a package for these architectures (for AMD: strata update --backend hip-rdna2 or hip-rdna3), park one that covers them in '$($status.ParkDir)', or pass -NoEngineSwap to skip this check."
-}
-Repair-EnginePackages -Status $status
-Write-Host '[engine] retrying the launch after the engine swap.'
-$strataOutput = @()
-& strata @arguments 2>&1 | Tee-Object -Variable strataOutput
-$exitCode = $LASTEXITCODE
-if ($exitCode -ne 0) {
-    throw "Strata exited with code $exitCode (after an engine-package swap)."
-}
+throw "Strata exited with code $exitCode."

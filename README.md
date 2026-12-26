@@ -28,9 +28,8 @@ Repository for launching and managing local Strata model instances.
    .\strata-launch.ps1 D:\Strata\config\q2_0.yaml -Console
    ```
 
-   Two further switches tune the launch: `-DryRun` prints the launch plan and
-   the engine-coverage report without moving anything or launching, and
-   `-NoEngineSwap` skips the lazy engine-package repair:
+   The `-DryRun` switch prints what the launch would do — without launching
+   or touching any files:
 
    ```powershell
    .\strata-launch.ps1 D:\Strata\config\q2_0.yaml -DryRun
@@ -56,9 +55,8 @@ CLI on the `PATH`:
 
 Both launchers use the config path as-is — relative paths resolve
 against the working directory. `--console` is the equivalent
-of PowerShell's `-Console` and forces `noTui` off. `--dry-run` and
-`--no-engine-swap` are the equivalents of PowerShell's `-DryRun` and
-`-NoEngineSwap`.
+of PowerShell's `-Console` and forces `noTui` off. `--dry-run` is the
+equivalent of PowerShell's `-DryRun`.
 
 ### Config file parameters
 
@@ -236,8 +234,8 @@ The optional `env` parameter is a JSON object whose keys are environment variabl
 
 A Pester suite (`tests\strata-launch.tests.ps1`) covers `strata-launch.ps1`:
 script syntax, config validation, the arguments passed to `strata`, the
-`env` environment-variable handling, GPU name resolution, and the
-engine-package switching. The real `strata` CLI is stubbed out, so the tests
+`env` environment-variable handling, GPU name resolution, and launch-failure
+propagation. The real `strata` CLI is stubbed out, so the tests
 run anywhere PowerShell, Pester and Python 3 are installed — no model server
 needed (both launchers read configs through `yamlite.py`, whose own suite
 `tests\yamlite.tests.py` runs via the same runner).
@@ -257,11 +255,9 @@ Invoke-Pester .\tests\strata-launch.tests.ps1
 ```
 
 The bash equivalent (`tests\strata-launch.tests.sh`) covers `strata-launch.sh`
-with the same stubbed-CLI approach — including the engine-package switching —
-plus bash-specific checks (config-dir resolution, CLI surface, exit-code
-propagation). It needs no test framework — just bash and python3 — and runs
-under WSL, Linux or macOS (the in-use process check is skipped on systems
-without `/proc`, e.g. macOS):
+with the same stubbed-CLI approach, plus bash-specific checks (CLI surface,
+exit-code propagation). It needs no test framework — just bash and python3 —
+and runs under WSL, Linux or macOS:
 
 ```bash
 bash tests/run-tests.sh
