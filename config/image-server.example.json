@@ -1,0 +1,23 @@
+{
+  "_comment": "Copy to image-server.json and fill in the paths. gpu is the device index the backend sees (run sd-cli --list-devices, or the Vulkan order: on the dev PC the RX 7600M XT is 0); names are not resolved here. python (optional) names the interpreter when it is not on PATH.",
+  "model_name": "qwen-image-2.1-turbo",
+  "port": 18081,
+  "host": "0.0.0.0",
+  "exe": "C:\\path\\to\\engine-image\\sd-cli.exe",
+  "backend": "vulkan",
+  "quant": "Q4_K_M",
+  "gpu": 0,
+  "diffusion_model": "D:\\models\\qwen-image-2.1-turbo\\qwen-image-2.1-turbo-Q4_K_M.gguf",
+  "vae": "D:\\models\\qwen-image-2.1-turbo\\qwen_image_2.1_vae_bf16.safetensors",
+  "llm": "D:\\models\\qwen-image-2.1-turbo\\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
+  "args": ["--diffusion-fa", "--vae-tiling", "--vae-tile-overlap", "0.25"],
+  "max_n": 4,
+  "max_side": 2048,
+  "steps": 8,
+  "timeout_s": 900,
+  "keep_files": 64,
+  "out_dir": "",
+  "flatten": true,
+  "api_key_env": "IMAGE_SERVER_API_KEY",
+  "python": ""
+}
