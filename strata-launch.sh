@@ -2,9 +2,10 @@
 #
 # strata-launch.sh — bash equivalent of strata-launch.ps1.
 #
-# Launches a Strata model instance with all parameters sourced from a JSON
-# config file. Mirrors strata-launch.ps1 field for field, including the
-# --api-key-env handling that keeps API keys off the command line.
+# Launches a Strata model instance with all parameters sourced from a YAML
+# config file (JSON configs are still accepted — they are a subset). Mirrors
+# strata-launch.ps1 field for field, including the --api-key-env handling that
+# keeps API keys off the command line.
 #
 # Usage:
 #   ./strata-launch.sh <config> [--console]
@@ -15,15 +16,18 @@
 #   * Otherwise the name is resolved against $STRATA_CONFIG_DIR, which
 #     defaults to $HOME/.config/strata.
 #
-# Dependencies: bash 3.2+, python3 (JSON parsing), strata on PATH.
+# Dependencies: bash 3.2+, python3 (YAML parsing), strata on PATH.
 
 set -euo pipefail
+
+# This script's directory: yamlite.py (the config parser) lives next to it.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<'USAGE'
 Usage: strata-launch.sh <config> [options]
 
-Launches a Strata model instance; all parameters are sourced from a JSON
+Launches a Strata model instance; all parameters are sourced from a YAML
 config file (the bash equivalent of strata-launch.ps1).
 
 Arguments:
@@ -55,7 +59,7 @@ Environment:
                            configured GPU are parked in (default: the "parked"
                            directory next to the components directory).
 
-Requires: bash 3.2+, python3 (JSON parsing), strata on PATH.
+Requires: bash 3.2+, python3 (YAML parsing), strata on PATH.
 USAGE
 }
 
@@ -123,28 +127,31 @@ if [[ ! -f "$config_path" ]]; then
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "python3 is required for JSON parsing but was not found on PATH." >&2
+    echo "python3 is required for YAML parsing but was not found on PATH." >&2
     exit 1
 fi
 
-# Parse the config with python3 into flat "kind<TAB>..." lines:
+# Parse the config (YAML; JSON is still accepted — it is a subset) with
+# python3 + yamlite.py into flat "kind<TAB>..." lines:
 #   KEY<TAB>value              a present scalar field
 #   ENV<TAB>name<TAB>value     one entry of the "env" object
 #   IMAGES<TAB>json            the "images" section, re-serialized as JSON
 # Absent, null, false and empty-string fields are omitted, mirroring
 # PowerShell truthiness. Values are stringified (numbers stay exact).
-if ! parsed="$(python3 - "$config_path" <<'PARSER'
+if ! parsed="$(python3 - "$config_path" "$SCRIPT_DIR" <<'PARSER'
 import json
 import sys
 
+sys.path.insert(0, sys.argv[2])
+import yamlite
+
 try:
-    with open(sys.argv[1], encoding="utf-8-sig") as handle:
-        config = json.load(handle)
+    config = yamlite.load(sys.argv[1])
 except Exception as error:
-    sys.exit("config is not valid JSON: %s" % error)
+    sys.exit("config is not valid YAML: %s" % error)
 
 if not isinstance(config, dict):
-    sys.exit("config root must be a JSON object")
+    sys.exit("config root must be a YAML mapping")
 
 def stringify(value):
     if isinstance(value, bool):
@@ -185,7 +192,7 @@ if isinstance(images, dict) and images:
 sys.stdout.write("\n".join(out))
 PARSER
 )"; then
-    echo "Failed to parse config file as JSON: $config_path" >&2
+    echo "Failed to parse config file as YAML: $config_path" >&2
     exit 1
 fi
 

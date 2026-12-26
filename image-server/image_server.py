@@ -19,7 +19,7 @@ Endpoints
   GET  /health                  status JSON: busy/queued, totals, the last job's figures
   GET  /                        the endpoint list
 
-Run:  python image_server.py --config ..\\config\\image-server.json    (or image-server.ps1 / .sh)
+Run:  python image_server.py --config ..\\config\\image-server.yaml    (or image-server.ps1 / .sh)
 
 One sd-cli process per request: the model loads from the page cache each time (a few seconds) and no image
 memory stays on the GPU between images.  Qwen-Image-2.1-Turbo is under the Qwen Research License, not Apache
@@ -44,6 +44,9 @@ import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import yamlite  # noqa: E402  the repo's stdlib-only YAML reader (configs are YAML now)
 
 # ------------------------------------------------------------------------------- the model's settings
 # Qwen-Image-2.1-Turbo's own schedule (model_index.json "sample_sigmas") plus the terminal 0, as Unsloth's card
@@ -667,13 +670,13 @@ class Handler(BaseHTTPRequestHandler):
 def load_config(path: str) -> dict:
     p = Path(path)
     if not p.is_file():
-        raise SystemExit(f"no config at {p} (copy config/image-server.example.json and fill it in)")
+        raise SystemExit(f"no config at {p} (copy config/image-server.example.yaml and fill it in)")
     try:
-        cfg = json.loads(p.read_text(encoding="utf-8"))
-    except ValueError as e:
-        raise SystemExit(f"{p} is not valid JSON: {e}") from e
+        cfg = yamlite.load(p)
+    except Exception as e:
+        raise SystemExit(f"{p} is not valid YAML: {e}") from e
     if not isinstance(cfg, dict):
-        raise SystemExit(f"{p} must hold a JSON object")
+        raise SystemExit(f"{p} must hold a YAML mapping")
     return cfg
 
 
@@ -681,15 +684,15 @@ def pid_file(cfg: dict) -> Path:
     out = cfg.get("pid_file")
     if out:
         return Path(out)
-    return Path(tempfile.gettempdir()) / "strata-image-server" / f"{cfg.get('port') or 18081}.pid"
+    return Path(tempfile.gettempdir()) / "strata-image-server" / f"{cfg.get('port') or 18082}.pid"
 
 
 def main(argv=None) -> int:
-    default_cfg = Path(__file__).resolve().parent.parent / "config" / "image-server.json"
+    default_cfg = Path(__file__).resolve().parent.parent / "config" / "image-server.yaml"
     ap = argparse.ArgumentParser(description="Standalone Qwen-Image image server (sd-cli), apart from the "
                                              "Strata chat server")
     ap.add_argument("--config", default=os.environ.get("IMAGE_SERVER_CONFIG") or str(default_cfg),
-                    help="the JSON config (default: IMAGE_SERVER_CONFIG, else ../config/image-server.json)")
+                    help="the YAML config (default: IMAGE_SERVER_CONFIG, else ../config/image-server.yaml)")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
 
@@ -704,7 +707,7 @@ def main(argv=None) -> int:
     gen = ImageServer(cfg)
     api_key = resolve_api_key(cfg)
     host = str(cfg.get("host") or "0.0.0.0")
-    port = int(cfg.get("port") or 18081)
+    port = int(cfg.get("port") or 18082)
     try:
         httpd = ThreadingHTTPServer((host, port), Handler)
     except OSError as e:

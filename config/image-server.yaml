@@ -1,0 +1,19 @@
+model_name: qwen-image-2.1-turbo
+port: 18082
+host: 0.0.0.0
+exe: 'D:\git\Strata\terminal\engine-image\sd-cli.exe'
+backend: vulkan
+quant: Q4_K_M
+gpu: 'AMD Radeon RX 7600M XT'
+api_key_env: IMAGE_SERVER_API_KEY
+diffusion_model: 'D:\Strata\models\qwen-image-2.1-turbo\qwen-image-2.1-turbo-Q4_K_M.gguf'
+vae: 'D:\Strata\models\qwen-image-2.1-turbo\qwen_image_2.1_vae_bf16.safetensors'
+llm: 'D:\Strata\models\qwen-image-2.1-turbo\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf'
+args: ['--diffusion-fa', '--vae-tiling', '--vae-tile-overlap', '0.25']
+max_n: 4
+max_side: 2048
+steps: 8
+timeout_s: 900
+keep_files: 64
+out_dir: 'C:\Users\danie\AppData\Local\Temp\strata-images-standalone'
+flatten: true

@@ -14,9 +14,12 @@
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $scriptPath = Join-Path $repoRoot 'strata-launch.ps1'
-$exampleConfigPath = Join-Path $repoRoot 'config\config.example.json'
+$exampleConfigPath = Join-Path $repoRoot 'config\config.example.yaml'
 
-# Write a config JSON to a temp file and return its path.
+# Write a config file to a temp file and return its path. The fixtures are
+# JSON — still accepted (the launcher reads configs through yamlite.py, and
+# JSON is a subset of YAML); the block-style YAML path is covered by the
+# dedicated tests below.
 function New-TestConfig {
     param([hashtable]$Config)
     $path = Join-Path $env:TEMP ('strata-test-' + [guid]::NewGuid().ToString() + '.json')
@@ -140,12 +143,15 @@ Describe 'strata-launch.ps1' {
             $errors.Count | Should Be 0
         }
 
-        It 'example config is valid JSON' {
-            { Get-Content -LiteralPath $exampleConfigPath -Raw | ConvertFrom-Json } | Should Not Throw
+        It 'example config is valid YAML' {
+            $yamlite = Join-Path $repoRoot 'yamlite.py'
+            & python $yamlite --to-json $exampleConfigPath | Out-Null
+            $LASTEXITCODE | Should Be 0
         }
 
         It 'example config defines an env object' {
-            $config = Get-Content -LiteralPath $exampleConfigPath -Raw | ConvertFrom-Json
+            $yamlite = Join-Path $repoRoot 'yamlite.py'
+            $config = (& python $yamlite --to-json $exampleConfigPath) | ConvertFrom-Json
             $config.env | Should Not Be $null
         }
     }
@@ -282,6 +288,30 @@ Describe 'strata-launch.ps1' {
             { & $scriptPath $path -Console } | Should Not Throw
             $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
             $args | Should Not Match '--no-tui'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'reads a block-style YAML config' {
+            $path = Join-Path $env:TEMP ('strata-test-' + [guid]::NewGuid().ToString() + '.yaml')
+            @(
+                '# a comment',
+                'model: q2_0',
+                'context: 256k',
+                'access: lan',
+                'listen: 192.168.1.23',
+                'port: 8080',
+                'noTui: true',
+                'env:',
+                '  STRATA_TEST_VAR_Y: yaml-value'
+            ) -join "`n" | Set-Content -LiteralPath $path
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--access lan'
+            $args | Should Match '--listen 192.168.1.23'
+            $args | Should Match '--port 8080'
+            $args | Should Match '--no-tui'
+            [System.Environment]::GetEnvironmentVariable('STRATA_TEST_VAR_Y', 'Process') | Should Be 'yaml-value'
+            [System.Environment]::SetEnvironmentVariable('STRATA_TEST_VAR_Y', $null, 'Process')
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }
@@ -970,6 +1000,27 @@ Describe 'strata-launch.ps1' {
             { & $scriptPath $path } | Should Throw
             Test-Path -LiteralPath $env:STRATA_STUB_ARGS_FILE | Should Be $false
             Remove-Item Env:\STRATA_DEVICE_EXE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'reads the images section from a block-style YAML config' {
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $path = Join-Path $env:TEMP ('strata-test-' + [guid]::NewGuid().ToString() + '.yaml')
+            @(
+                'family: qwen4-35b-a3b',
+                'model: gsq-rco-iq3_s',
+                'context: 256k',
+                'images:',
+                '  backend: vulkan',
+                '  gpu: 0',
+                '  gpu_policy: keep'
+            ) -join "`n" | Set-Content -LiteralPath $path
+            & $scriptPath $path
+            $merged = Get-Content -LiteralPath $installed -Raw | ConvertFrom-Json
+            $merged.images.backend | Should Be 'vulkan'
+            $merged.images.gpu | Should Be 0
+            $merged.images.gpu_policy | Should Be 'keep'
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }

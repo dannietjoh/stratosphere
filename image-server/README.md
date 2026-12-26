@@ -21,9 +21,9 @@ stored-file retention, and the same flatten-to-white behaviour.
 ## Running it
 
 ```powershell
-.\image-server\image-server.ps1                    # foreground, default config ..\config\image-server.json
+.\image-server\image-server.ps1                    # foreground, default config ..\config\image-server.yaml
 .\image-server\image-server.ps1 -Stop              # stop the running server
-.\image-server\image-server.ps1 -Config ..\config\other.json -Python C:\path\to\python.exe
+.\image-server\image-server.ps1 -Config ..\config\other.yaml -Python C:\path\to\python.exe
 ```
 
 ```sh
@@ -36,11 +36,11 @@ The server writes its PID to `%TEMP%\strata-image-server\<port>.pid` (or `pid_fi
 can find it. One request runs at a time; the model loads from the page cache each time (a few seconds) and no
 image memory stays on the GPU between images — same as Strata's route.
 
-## Config (`config/image-server.json`)
+## Config (`config/image-server.yaml`)
 
 | Key | Meaning |
 | --- | --- |
-| `port`, `host` | Where to listen (default `18081`, `0.0.0.0`). |
+| `port`, `host` | Where to listen (default `18082`, `0.0.0.0`). 18080 is the chat server and 18081 the small chat model's port — the image server keeps 18082, clear of both. |
 | `exe` | The `sd-cli` executable (Strata's setup builds it into `engine-image/`). |
 | `backend` | `vulkan` / `cuda` / `hip` / `cpu` — passed to sd-cli's backend selection via its env. |
 | `gpu` | A card number, a list of card numbers, or a GPU **name** (or several, comma-separated / a list). Names are resolved to indices at startup from `sd-cli --list-devices` — exact match first (case-insensitive, whitespace-normalised), else a unique card whose name contains what was asked for — and the resolution is logged; the server refuses to start if a name matches none or more than one card. The index is what `GGML_VK_VISIBLE_DEVICES` / `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES` filter by. On the dev PC: `AMD Radeon RX 7600M XT` (or just `RX 7600M XT`) → 0, `RX 6950 XT` → 1. |
@@ -58,7 +58,7 @@ image memory stays on the GPU between images — same as Strata's route.
 ## Endpoints
 
 ```sh
-curl http://127.0.0.1:18081/v1/images/generations -H "Content-Type: application/json" ^
+curl http://127.0.0.1:18082/v1/images/generations -H "Content-Type: application/json" ^
   -d "{\"prompt\": \"a gritty hooded hero on a mossy path\", \"size\": \"1536x864\", \"seed\": 42}"
 ```
 
@@ -88,7 +88,7 @@ Pillow installed the pixel decode uses it instead — much faster on large pictu
 
 ```sh
 python tests/image_server.tests.py        # the Python suite, standalone
-powershell -File tests/run-tests.ps1      # the repo runner (Pester; includes this suite via a wrapper)
+powershell -File tests/run-tests.ps1      # the repo runner (Pester; includes this suite and yamlite's via wrappers)
 ```
 
 ## License

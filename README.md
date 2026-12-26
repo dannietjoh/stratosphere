@@ -11,11 +11,11 @@ Repository for launching and managing local Strata model instances.
 
 ## Usage
 
-1. Create a JSON config file in `D:\Strata\config` (use `config.example.json` as a template), e.g. `D:\Strata\config\q2_0.json`.
+1. Create a YAML config file in `D:\Strata\config` (use `config.example.yaml` as a template), e.g. `D:\Strata\config\q2_0.yaml`. JSON configs are still accepted — JSON is a subset of the YAML this repo reads — but new configs are YAML.
 2. Run the script, passing the config file name as an argument:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.json
+   .\strata-launch.ps1 q2_0.yaml
    ```
 
    An absolute path to the config file is also accepted.
@@ -24,7 +24,7 @@ Repository for launching and managing local Strata model instances.
    with the TUI even when the config sets `noTui` to true:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.json -Console
+   .\strata-launch.ps1 q2_0.yaml -Console
    ```
 
    Two further switches tune the [engine-package switching](#engine-package-switching):
@@ -33,7 +33,7 @@ Repository for launching and managing local Strata model instances.
    `-NoEngineSwap` skips the repair entirely:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.json -DryRun
+   .\strata-launch.ps1 q2_0.yaml -DryRun
    ```
 
 The script loads all launch parameters from the config file and invokes, for example:
@@ -45,11 +45,12 @@ strata launch --model q2_0 --context 256k --access lan --listen 192.168.1.23 --p
 ### Bash launcher (Linux, macOS, WSL)
 
 `strata-launch.sh` mirrors `strata-launch.ps1` field for field and reads the same
-config files. It requires `bash`, `python3` (for JSON parsing — the same
-dependency Strata itself has) and the `strata` CLI on the `PATH`:
+config files. It requires `bash`, `python3` (for YAML config parsing —
+`yamlite.py`, a small stdlib-only parser next to the launcher) and the `strata`
+CLI on the `PATH`:
 
 ```bash
-./strata-launch.sh q2_0.json              # resolved against $STRATA_CONFIG_DIR
+./strata-launch.sh q2_0.yaml              # resolved against $STRATA_CONFIG_DIR
 ./strata-launch.sh /path/to/config.json --console
 ```
 
@@ -219,26 +220,24 @@ declared. The sync is idempotent and only runs on real launches (never with
 installed run config untouched.
 
 The section itself is produced by Strata's image installer
-(`terminal/tools/image/install.py` in the Strata repository); copy it verbatim
-into the config:
+(`terminal/tools/image/install.py` in the Strata repository); copy it into the
+config as YAML (the installer emits JSON; quote values that must stay strings,
+like `0.25` and `2988060`):
 
-```json
-{
-  "images": {
-    "model_name": "qwen-image-2.1-turbo",
-    "exe": "D:\\Strata\\terminal\\engine-image\\sd-cli.exe",
-    "backend": "vulkan",
-    "quant": "Q4_K_M",
-    "diffusion_model": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen-image-2.1-turbo-Q4_K_M.gguf",
-    "vae": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen_image_2.1_vae_bf16.safetensors",
-    "llm": "D:\\Strata\\models\\qwen-image-2.1-turbo\\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
-    "args": ["--diffusion-fa", "--vae-tiling", "--vae-tile-overlap", "0.25"],
-    "gpu_policy": "keep",
-    "uma": false,
-    "sd_cpp": "2988060",
-    "gpu": 0
-  }
-}
+```yaml
+images:
+  model_name: qwen-image-2.1-turbo
+  exe: 'D:\Strata\terminal\engine-image\sd-cli.exe'
+  backend: vulkan
+  quant: Q4_K_M
+  diffusion_model: 'D:\Strata\models\qwen-image-2.1-turbo\qwen-image-2.1-turbo-Q4_K_M.gguf'
+  vae: 'D:\Strata\models\qwen-image-2.1-turbo\qwen_image_2.1_vae_bf16.safetensors'
+  llm: 'D:\Strata\models\qwen-image-2.1-turbo\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf'
+  args: ['--diffusion-fa', '--vae-tiling', '--vae-tile-overlap', '0.25']
+  gpu_policy: keep
+  uma: false
+  sd_cpp: '2988060'
+  gpu: 0
 ```
 
 Notes:
@@ -287,7 +286,9 @@ A Pester suite (`tests\strata-launch.tests.ps1`) covers `strata-launch.ps1`:
 script syntax, config validation, the arguments passed to `strata`, the
 `env` environment-variable handling, GPU name resolution, and the
 engine-package switching. The real `strata` CLI is stubbed out, so the tests
-run anywhere PowerShell and Pester are installed — no model server needed.
+run anywhere PowerShell, Pester and Python 3 are installed — no model server
+needed (both launchers read configs through `yamlite.py`, whose own suite
+`tests\yamlite.tests.py` runs via the same runner).
 
 Run them with:
 

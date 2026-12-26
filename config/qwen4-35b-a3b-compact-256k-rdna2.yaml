@@ -1,0 +1,15 @@
+family: qwen4-35b-a3b
+model: compact
+context: 256k
+vision: cpu
+access: lan
+listen: 192.168.1.11
+port: 18080
+apiKeyEnv: STRATA_API_KEY
+savePreset: qwen4-35b-a3b-compact-256k-rdna2
+noTui: true
+yes: true
+gpu: 'AMD Radeon RX 6950 XT'
+preWarm: true
+env:
+  STRATA_ENGINE_BACKEND: hip-rdna2

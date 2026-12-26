@@ -1,0 +1,15 @@
+family: inkling-2-mini
+model: sq-10
+context: 128k
+kv: fp8
+access: lan
+listen: 192.168.1.11
+port: 18081
+apiKeyEnv: STRATA_API_KEY
+savePreset: inkling-2-mini-sq-10-128k-rdna3
+noTui: true
+yes: true
+gpu: 'AMD Radeon RX 7600M XT'
+preWarm: true
+env:
+  STRATA_ENGINE_BACKEND: hip-rdna3

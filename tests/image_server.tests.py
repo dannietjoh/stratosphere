@@ -435,5 +435,24 @@ class ApiKeyTests(unittest.TestCase):
                 self.assertEqual(isrv.resolve_api_key({"api_key_env": "IMG_KEY"}), "")
 
 
+class LoadConfigTests(unittest.TestCase):
+    def test_yaml_config(self):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "cfg.yaml"
+        p.write_text("port: 18082\ngpu: 0\nflatten: true\n", encoding="utf-8")
+        self.assertEqual(isrv.load_config(str(p)), {"port": 18082, "gpu": 0, "flatten": True})
+
+    def test_missing(self):
+        with self.assertRaises(SystemExit):
+            isrv.load_config(str(Path(tempfile.mkdtemp()) / "nope.yaml"))
+
+    def test_invalid(self):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "bad.yaml"
+        p.write_text("x: 'oops\n", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            isrv.load_config(str(p))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

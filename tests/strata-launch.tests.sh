@@ -11,16 +11,18 @@
 # or every bash suite via:
 #   bash tests/run-tests.sh
 #
-# Requires: bash, python3 (the launcher itself needs it for JSON parsing).
+# Requires: bash, python3 (the launcher itself needs it for YAML parsing).
 # The real `strata` CLI is stubbed: a fake `strata` earlier on PATH records
 # the arguments and environment it was invoked with, so the suite runs
 # anywhere without a model server.
+# Config fixtures appear in both formats: YAML (block style — the format the
+# configs use now) and JSON (still accepted: it is a subset of YAML).
 
 set -u
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO_ROOT/strata-launch.sh"
-EXAMPLE_CONFIG="$REPO_ROOT/config/config.example.json"
+EXAMPLE_CONFIG="$REPO_ROOT/config/config.example.yaml"
 
 PASS=0
 FAIL=0
@@ -149,11 +151,11 @@ stub_args() {
     cat "$STUB_ARGS"
 }
 
-# new_config <json> — write a config file, echo its path.
+# new_config <yaml-or-json> — write a config file, echo its path.
 config_seq=0
 new_config() {
     config_seq=$((config_seq + 1))
-    local path="$TEST_TMP/config-$config_seq.json"
+    local path="$TEST_TMP/config-$config_seq.yaml"
     printf '%s' "$1" >"$path"
     printf '%s' "$path"
 }
@@ -195,8 +197,14 @@ stderr_text() {
     cat "$TEST_TMP/stderr.txt"
 }
 
-minimal_json='{"model":"q2_0","context":"256k"}'
-full_json='{"model":"q2_0","context":"256k","access":"lan","listen":"192.168.1.23","port":8080,"apiKey":"test-key"}'
+minimal_yaml='model: q2_0
+context: 256k'
+full_yaml='model: q2_0
+context: 256k
+access: lan
+listen: 192.168.1.23
+port: 8080
+apiKey: test-key'
 
 printf 'Describing strata-launch.sh\n'
 
@@ -210,13 +218,13 @@ else
     bad 'parses without syntax errors' "$(stderr_text)"
 fi
 
-if python3 -m json.tool "$EXAMPLE_CONFIG" >/dev/null 2>&1; then
-    ok 'example config is valid JSON'
+if python3 "$REPO_ROOT/yamlite.py" --to-json "$EXAMPLE_CONFIG" >/dev/null 2>&1; then
+    ok 'example config is valid YAML'
 else
-    bad 'example config is valid JSON'
+    bad 'example config is valid YAML'
 fi
 
-if python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(c.get("env"), dict) else 1)' "$EXAMPLE_CONFIG" 2>/dev/null; then
+if python3 -c 'import sys; sys.path.insert(0, sys.argv[2]); import yamlite; c=yamlite.load(sys.argv[1]); sys.exit(0 if isinstance(c.get("env"), dict) else 1)' "$EXAMPLE_CONFIG" "$REPO_ROOT" 2>/dev/null; then
     ok 'example config defines an env object'
 else
     bad 'example config defines an env object'
@@ -226,7 +234,7 @@ fi
 
 printf ' Context: Required parameters are enforced\n'
 
-path="$(new_config '{"context":"256k"}')"
+path="$(new_config 'context: 256k')"
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"missing required parameter: model"* ]]; then
     ok 'throws when model is missing'
@@ -234,7 +242,7 @@ else
     bad 'throws when model is missing' "rc=$RC stderr=$(stderr_text)"
 fi
 
-path="$(new_config '{"model":"q2_0"}')"
+path="$(new_config 'model: q2_0')"
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"missing required parameter: context"* ]]; then
     ok 'throws when context is missing'
@@ -242,26 +250,26 @@ else
     bad 'throws when context is missing' "rc=$RC stderr=$(stderr_text)"
 fi
 
-run_launcher "$TEST_TMP/does-not-exist.json"
+run_launcher "$TEST_TMP/does-not-exist.yaml"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"Config file not found"* ]]; then
     ok 'throws when the config file does not exist'
 else
     bad 'throws when the config file does not exist' "rc=$RC stderr=$(stderr_text)"
 fi
 
-path="$(new_config '{"model":')"
+path="$(new_config "x: 'unclosed")"
 run_launcher "$path"
-if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"Failed to parse config file as JSON"* ]]; then
-    ok 'throws when the config is not valid JSON'
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"Failed to parse config file as YAML"* ]]; then
+    ok 'throws when the config is not valid YAML'
 else
-    bad 'throws when the config is not valid JSON' "rc=$RC stderr=$(stderr_text)"
+    bad 'throws when the config is not valid YAML' "rc=$RC stderr=$(stderr_text)"
 fi
 
 # --- Context: Launch arguments --------------------------------------------
 
 printf ' Context: Launch arguments\n'
 
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_eq 'minimal config exits 0' "$RC" '0'
@@ -269,7 +277,7 @@ assert_contains 'passes launch subcommand' "$args" 'launch'
 assert_contains 'passes --model' "$args" '--model q2_0'
 assert_contains 'passes --context' "$args" '--context 256k'
 
-path="$(new_config "$full_json")"
+path="$(new_config "$full_yaml")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_contains 'passes --access' "$args" '--access lan'
@@ -279,7 +287,7 @@ assert_contains 'passes the key via --api-key-env' "$args" '--api-key-env STRATA
 assert_not_contains 'never passes the key itself' "$args" 'test-key'
 assert_eq 'exports STRATA_API_KEY for the launch' "$(env_val STRATA_API_KEY)" 'test-key'
 
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_not_contains 'omits --access when absent' "$args" '--access'
@@ -304,7 +312,7 @@ args="$(stub_args)"
 assert_eq 'exits 0 with --console' "$RC" '0'
 assert_not_contains 'suppresses --no-tui with --console' "$args" '--no-tui'
 
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 # Provide "y" input for the interactive prompt when --console is used
 echo "y" | run_launcher "$path" --console
 args="$(stub_args)"
@@ -340,9 +348,10 @@ else
 fi
 unset STRATA_STUB_ALREADY_SERVING
 
-relative='{"model":"q2_0","context":"256k"}'
-printf '%s' "$relative" >"$TEST_TMP/configdir/relative-test.json"
-run_launcher 'relative-test.json'
+relative='model: q2_0
+context: 256k'
+printf '%s' "$relative" >"$TEST_TMP/configdir/relative-test.yaml"
+run_launcher 'relative-test.yaml'
 args="$(stub_args)"
 assert_eq 'resolves relative names against STRATA_CONFIG_DIR' "$RC" '0'
 assert_contains 'relative config passes --model' "$args" '--model q2_0'
@@ -378,14 +387,21 @@ assert_contains 'passes --kv' "$args" '--kv int8'
 assert_contains 'passes --mtp' "$args" '--mtp on'
 assert_contains 'passes --vision' "$args" '--vision on'
 
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_not_contains 'omits --kv when absent' "$args" '--kv'
 assert_not_contains 'omits --mtp when absent' "$args" '--mtp'
 assert_not_contains 'omits --vision when absent' "$args" '--vision'
 
-config='{"model":"q2_0","context":"256k","kv-resident":32768,"expert-cache":"auto","prefill":"auto","spec":2,"spec-min-p":0.5,"vram-reserve-mib":1024}'
+config='model: q2_0
+context: 256k
+kv-resident: 32768
+expert-cache: auto
+prefill: auto
+spec: 2
+spec-min-p: 0.5
+vram-reserve-mib: 1024'
 path="$(new_config "$config")"
 run_launcher "$path"
 args="$(stub_args)"
@@ -396,7 +412,7 @@ assert_contains 'passes --set spec' "$args" '--set spec=2'
 assert_contains 'passes --set spec-min-p' "$args" '--set spec-min-p=0.5'
 assert_contains 'passes --set vram-reserve-mib' "$args" '--set vram-reserve-mib=1024'
 
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 run_launcher "$path"
 args="$(stub_args)"
 assert_not_contains 'omits --set when absent' "$args" '--set'
@@ -413,13 +429,17 @@ assert_not_contains 'omits absent --set expert-cache' "$args" '--set expert-cach
 
 printf ' Context: Environment variables from config\n'
 
-config='{"model":"q2_0","context":"256k","env":{"STRATA_TEST_VAR_A":"alpha","STRATA_TEST_VAR_B":"beta"}}'
+config='model: q2_0
+context: 256k
+env:
+  STRATA_TEST_VAR_A: alpha
+  STRATA_TEST_VAR_B: beta'
 path="$(new_config "$config")"
 run_launcher "$path"
 assert_eq 'sets variables defined in the env object (A)' "$(env_val STRATA_TEST_VAR_A)" 'alpha'
 assert_eq 'sets variables defined in the env object (B)' "$(env_val STRATA_TEST_VAR_B)" 'beta'
 
-path="$(new_config "$full_json")"
+path="$(new_config "$full_yaml")"
 run_launcher "$path"
 assert_eq 'is a no-op when no env object is present (A)' "$(env_val STRATA_TEST_VAR_A)" '<unset>'
 assert_eq 'is a no-op when no env object is present (B)' "$(env_val STRATA_TEST_VAR_B)" '<unset>'
@@ -786,7 +806,7 @@ else
 fi
 
 export STRATA_STUB_EXIT=42
-path="$(new_config "$minimal_json")"
+path="$(new_config "$minimal_yaml")"
 run_launcher "$path"
 if [[ $RC -eq 42 ]] && [[ "$(stderr_text)" == *"Strata exited with code 42"* ]]; then
     ok 'propagates the strata exit code'
@@ -803,13 +823,19 @@ images_install="$TEST_TMP/images-install"
 images_empty="$TEST_TMP/images-empty"
 mkdir -p "$images_install" "$images_empty"
 images_installed="$images_install/strata-qwen4-35b-a3b-gsq-rco-iq3_s.json"
-images_config_json='{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":0,"gpu_policy":"keep"}}'
+images_config_yaml='model: gsq-rco-iq3_s
+context: 256k
+family: qwen4-35b-a3b
+images:
+  backend: vulkan
+  gpu: 0
+  gpu_policy: keep'
 
 export STRATA_INSTALL_DIR="$images_install"
 
 # merge: the declared section lands in the installed run config, the rest kept.
 printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
-path="$(new_config "$images_config_json")"
+path="$(new_config "$images_config_yaml")"
 run_launcher "$path"
 if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("backend")=="vulkan" and c.get("model")=="gsq-rco-iq3_s" else 1)' "$images_installed" 2>/dev/null; then
     ok 'merges the images section into the installed run config'
@@ -825,13 +851,15 @@ assert_eq 'second run is a no-op' "$(cat "$images_installed")" "$before"
 # untouched: a config without images never reads or writes the installed config.
 printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s", "tuned": true}' >"$images_installed"
 untouched_before="$(cat "$images_installed")"
-path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b"}')"
+path="$(new_config 'model: gsq-rco-iq3_s
+context: 256k
+family: qwen4-35b-a3b')"
 run_launcher "$path"
 assert_eq 'config without images leaves the installed config untouched' "$(cat "$images_installed")" "$untouched_before"
 
 # warns but does not fail when the model is not installed yet.
 export STRATA_INSTALL_DIR="$images_empty"
-path="$(new_config "$images_config_json")"
+path="$(new_config "$images_config_yaml")"
 run_launcher "$path"
 if [[ $RC -eq 0 ]] && [[ "$(stderr_text)" == *"no installed run config"* ]] && [[ "$(stub_launch_count)" == "1" ]]; then
     ok 'warns but does not fail when the model is not installed yet'
@@ -841,7 +869,10 @@ fi
 
 # throws when images is declared without family.
 export STRATA_INSTALL_DIR="$images_install"
-path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","images":{"backend":"vulkan"}}')"
+path="$(new_config 'model: gsq-rco-iq3_s
+context: 256k
+images:
+  backend: vulkan')"
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"no family"* ]]; then
     ok 'throws when images is declared without family'
@@ -862,7 +893,12 @@ DEVICE
 chmod +x "$IMAGES_DEVICE_DIR/strata-device"
 
 printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
-path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"AMD Radeon RX 6950 XT"}}')"
+path="$(new_config 'model: gsq-rco-iq3_s
+context: 256k
+family: qwen4-35b-a3b
+images:
+  backend: vulkan
+  gpu: "AMD Radeon RX 6950 XT"')"
 export STRATA_DEVICE_EXE="$IMAGES_DEVICE_DIR/strata-device"
 run_launcher "$path"
 if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("gpu")==0 else 1)' "$images_installed" 2>/dev/null; then
@@ -872,7 +908,12 @@ else
 fi
 
 # a numeric images.gpu string passes straight through, normalised to a number.
-path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"1"}}')"
+path="$(new_config 'model: gsq-rco-iq3_s
+context: 256k
+family: qwen4-35b-a3b
+images:
+  backend: vulkan
+  gpu: "1"')"
 run_launcher "$path"
 if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("gpu")==1 else 1)' "$images_installed" 2>/dev/null; then
     ok 'passes a numeric images.gpu straight through'
@@ -881,7 +922,12 @@ else
 fi
 
 # an unmatchable name fails the launch with the resolution error.
-path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":"NVIDIA RTX 4090"}}')"
+path="$(new_config 'model: gsq-rco-iq3_s
+context: 256k
+family: qwen4-35b-a3b
+images:
+  backend: vulkan
+  gpu: NVIDIA RTX 4090')"
 run_launcher "$path"
 if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"could not be resolved"* ]]; then
     ok 'fails when images.gpu matches no card'
@@ -893,7 +939,7 @@ unset STRATA_DEVICE_EXE
 # dry-run prints the plan without touching the installed config or launching.
 printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
 dry_before="$(cat "$images_installed")"
-path="$(new_config "$images_config_json")"
+path="$(new_config "$images_config_yaml")"
 run_launcher "$path" --dry-run
 assert_eq 'dry-run leaves the installed config untouched' "$(cat "$images_installed")" "$dry_before"
 assert_not_contains 'dry-run does not launch' "$(stub_args)" 'launch'

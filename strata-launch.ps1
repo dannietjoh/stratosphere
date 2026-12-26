@@ -29,7 +29,20 @@ if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
     throw "Config file not found: $configPath"
 }
 
-$config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+# Configs are YAML (JSON is still accepted — it is a subset), read through
+# yamlite.py (stdlib-only Python, the same interpreter the bash launcher uses).
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $pyCmd) {
+    throw "python is required to read YAML config files (install Python 3 or put it on PATH): $configPath"
+}
+$pyArgs = @((Join-Path $PSScriptRoot 'yamlite.py'), '--to-json', $configPath)
+if ($pyCmd.Name -eq 'py') { $pyArgs = @('-3') + $pyArgs }
+$configRaw = & $pyCmd.Source @pyArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to parse config file as YAML: $configPath"
+}
+$config = ($configRaw | Out-String) | ConvertFrom-Json
 
 foreach ($required in 'model', 'context') {
     if (-not $config.$required) {
