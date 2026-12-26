@@ -795,6 +795,70 @@ else
 fi
 unset STRATA_STUB_EXIT
 
+# --- Context: Images section sync --------------------------------------------
+
+printf ' Context: Images section sync\n'
+
+images_install="$TEST_TMP/images-install"
+images_empty="$TEST_TMP/images-empty"
+mkdir -p "$images_install" "$images_empty"
+images_installed="$images_install/strata-qwen4-35b-a3b-gsq-rco-iq3_s.json"
+images_config_json='{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b","images":{"backend":"vulkan","gpu":0,"gpu_policy":"keep"}}'
+
+export STRATA_INSTALL_DIR="$images_install"
+
+# merge: the declared section lands in the installed run config, the rest kept.
+printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
+path="$(new_config "$images_config_json")"
+run_launcher "$path"
+if [[ $RC -eq 0 ]] && python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(0 if c.get("images",{}).get("backend")=="vulkan" and c.get("model")=="gsq-rco-iq3_s" else 1)' "$images_installed" 2>/dev/null; then
+    ok 'merges the images section into the installed run config'
+else
+    bad 'merges the images section into the installed run config' "rc=$RC stderr=$(stderr_text)"
+fi
+
+# idempotent: a second launch leaves the file byte-identical.
+before="$(cat "$images_installed")"
+run_launcher "$path"
+assert_eq 'second run is a no-op' "$(cat "$images_installed")" "$before"
+
+# untouched: a config without images never reads or writes the installed config.
+printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s", "tuned": true}' >"$images_installed"
+untouched_before="$(cat "$images_installed")"
+path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","family":"qwen4-35b-a3b"}')"
+run_launcher "$path"
+assert_eq 'config without images leaves the installed config untouched' "$(cat "$images_installed")" "$untouched_before"
+
+# warns but does not fail when the model is not installed yet.
+export STRATA_INSTALL_DIR="$images_empty"
+path="$(new_config "$images_config_json")"
+run_launcher "$path"
+if [[ $RC -eq 0 ]] && [[ "$(stderr_text)" == *"no installed run config"* ]] && [[ "$(stub_launch_count)" == "1" ]]; then
+    ok 'warns but does not fail when the model is not installed yet'
+else
+    bad 'warns but does not fail when the model is not installed yet' "rc=$RC stderr=$(stderr_text) launches=$(stub_launch_count)"
+fi
+
+# throws when images is declared without family.
+export STRATA_INSTALL_DIR="$images_install"
+path="$(new_config '{"model":"gsq-rco-iq3_s","context":"256k","images":{"backend":"vulkan"}}')"
+run_launcher "$path"
+if [[ $RC -ne 0 ]] && [[ "$(stderr_text)" == *"no family"* ]]; then
+    ok 'throws when images is declared without family'
+else
+    bad 'throws when images is declared without family' "rc=$RC stderr=$(stderr_text)"
+fi
+
+# dry-run prints the plan without touching the installed config or launching.
+printf '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' >"$images_installed"
+dry_before="$(cat "$images_installed")"
+path="$(new_config "$images_config_json")"
+run_launcher "$path" --dry-run
+assert_eq 'dry-run leaves the installed config untouched' "$(cat "$images_installed")" "$dry_before"
+assert_not_contains 'dry-run does not launch' "$(stub_args)" 'launch'
+
+unset STRATA_INSTALL_DIR
+
 # --- Summary -----------------------------------------------------------------
 
 printf 'Tests completed\n'

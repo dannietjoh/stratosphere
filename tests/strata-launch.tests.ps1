@@ -805,4 +805,103 @@ Describe 'strata-launch.ps1' {
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }
+
+    Context 'Images section sync' {
+
+        BeforeEach {
+            # Sandbox install directory so the tests never touch the real
+            # installed run configs on a developer machine.
+            $script:imagesInstall = Join-Path $env:TEMP ('strata-sandbox-install-' + [guid]::NewGuid().ToString())
+            New-Item -ItemType Directory -Path $script:imagesInstall | Out-Null
+            $env:STRATA_INSTALL_DIR = $script:imagesInstall
+        }
+
+        AfterEach {
+            Remove-Item Env:\STRATA_INSTALL_DIR -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $script:imagesInstall -ErrorAction SilentlyContinue
+        }
+
+        It 'merges the images section into the installed run config' {
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan'; gpu = 0; gpu_policy = 'keep' }
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $merged = Get-Content -LiteralPath $installed -Raw | ConvertFrom-Json
+            $merged.images | Should Not Be $null
+            $merged.images.backend | Should Be 'vulkan'
+            $merged.images.gpu | Should Be 0
+            $merged.images.gpu_policy | Should Be 'keep'
+            $merged.model | Should Be 'gsq-rco-iq3_s'    # the rest of the config survives
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'is a no-op on the second run (idempotent)' {
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan' }
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $first = Get-Content -LiteralPath $installed -Raw
+            & $scriptPath $path
+            $second = Get-Content -LiteralPath $installed -Raw
+            $second | Should Be $first
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'leaves the installed config untouched when the config declares no images' {
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s", "tuned": true}' | Set-Content -LiteralPath $installed
+            $before = Get-Content -LiteralPath $installed -Raw
+            $config = Get-MinimalConfig
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $after = Get-Content -LiteralPath $installed -Raw
+            $after | Should Be $before
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'warns but does not fail when the model is not installed yet' {
+            # The sandbox install directory is empty: no installed run config.
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan' }
+            $path = New-TestConfig $config
+            { & $scriptPath $path } | Should Not Throw
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match 'launch'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'throws when images is declared without family' {
+            $config = Get-MinimalConfig
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan' }
+            $path = New-TestConfig $config
+            { & $scriptPath $path } | Should Throw
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'does not sync with -DryRun' {
+            $installed = Join-Path $script:imagesInstall 'strata-qwen4-35b-a3b-gsq-rco-iq3_s.json'
+            '{"family": "qwen4-35b-a3b", "model": "gsq-rco-iq3_s"}' | Set-Content -LiteralPath $installed
+            $before = Get-Content -LiteralPath $installed -Raw
+            $config = Get-MinimalConfig
+            $config['family'] = 'qwen4-35b-a3b'
+            $config['model'] = 'gsq-rco-iq3_s'
+            $config['images'] = @{ backend = 'vulkan' }
+            $path = New-TestConfig $config
+            & $scriptPath $path -DryRun
+            $after = Get-Content -LiteralPath $installed -Raw
+            $after | Should Be $before
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

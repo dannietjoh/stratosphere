@@ -130,6 +130,7 @@ fi
 # Parse the config with python3 into flat "kind<TAB>..." lines:
 #   KEY<TAB>value              a present scalar field
 #   ENV<TAB>name<TAB>value     one entry of the "env" object
+#   IMAGES<TAB>json            the "images" section, re-serialized as JSON
 # Absent, null, false and empty-string fields are omitted, mirroring
 # PowerShell truthiness. Values are stringified (numbers stay exact).
 if ! parsed="$(python3 - "$config_path" <<'PARSER'
@@ -177,6 +178,10 @@ if isinstance(env, dict):
         text = "" if value is None else stringify(value)
         out.append("ENV\t%s\t%s" % (name, text))
 
+images = config.get("images")
+if isinstance(images, dict) and images:
+    out.append("IMAGES\t%s" % json.dumps(images, ensure_ascii=False))
+
 sys.stdout.write("\n".join(out))
 PARSER
 )"; then
@@ -213,6 +218,100 @@ strata_components_dir() {
     else
         printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/strata/components"
     fi
+}
+
+strata_install_dir() {
+    if [[ -n "${STRATA_INSTALL_DIR:-}" ]]; then
+        printf '%s' "$STRATA_INSTALL_DIR"
+    else
+        printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/strata/install"
+    fi
+}
+
+# Image generation: persists the config's "images" section (image generation:
+# POST /v1/images/generations) into the model's installed run config,
+# <install dir>/strata-<family>-<model>.json. `strata launch` deep-copies that
+# installed config into the private launch config on every launch, so a section
+# living only in the launch config is dropped by the next restart; the installed
+# config is the one place that survives every launch. A config that declares no
+# images section is left untouched. Mirrors Sync-ImagesSection in
+# strata-launch.ps1.
+sync_images_section() { # $1: the images section as JSON
+    local images_json="$1"
+    local install_dir family model model_lower candidate path matches count rc
+    install_dir="$(strata_install_dir)"
+    if [[ ! -d "$install_dir" ]]; then
+        echo "[images] warning: install directory not found ($install_dir): nothing to sync. The images section applies once the model has been installed (run this launcher again afterwards)." >&2
+        return 0
+    fi
+    family="$(cfg_get family)"
+    model="$(cfg_get model)"
+    if [[ -z "$family" ]]; then
+        echo "[images] error: the config declares an images section but has no family; family is needed to locate the installed run config." >&2
+        return 1
+    fi
+    # The installed run config is named strata-<tag>.json with tag = family tag
+    # + model (lower case); the family tag is normally the family name itself.
+    # When the straight guess is missing, fall back to any installed config
+    # whose name ends with this model.
+    model_lower="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')"
+    path="$install_dir/strata-$(printf '%s' "$family" | tr '[:upper:]' '[:lower:]')-$model_lower.json"
+    if [[ ! -f "$path" ]]; then
+        matches=()
+        for candidate in "$install_dir"/strata-*.json; do
+            [[ -f "$candidate" ]] || continue
+            case "$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')" in
+                *"$model_lower.json") matches+=("$candidate") ;;
+            esac
+        done
+        count=${#matches[@]}
+        if [[ $count -eq 0 ]]; then
+            echo "[images] warning: no installed run config for $family $model in $install_dir: skipping the images sync (the first launch installs the model; run this launcher again afterwards)." >&2
+            return 0
+        fi
+        if [[ $count -gt 1 ]]; then
+            echo "[images] error: several installed run configs in $install_dir match $model (${matches[*]}): cannot tell which one the images section belongs to." >&2
+            return 1
+        fi
+        path="${matches[0]}"
+    fi
+
+    IMAGES_JSON="$images_json" python3 - "$path" <<'MERGE'
+import json
+import os
+import sys
+import tempfile
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8-sig") as handle:
+        config = json.load(handle)
+except Exception as error:
+    sys.exit("cannot read the installed run config %s: %s" % (path, error))
+if not isinstance(config, dict):
+    sys.exit("the installed run config %s is not a JSON object" % path)
+try:
+    images = json.loads(os.environ["IMAGES_JSON"])
+except Exception as error:
+    sys.exit("the images section is not valid JSON: %s" % error)
+if config.get("images") == images:
+    sys.exit(3)                                   # already carries this section
+config["images"] = images
+directory = os.path.dirname(path) or "."
+handle, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
+with os.fdopen(handle, "w", encoding="utf-8") as out:
+    json.dump(config, out, indent=2, ensure_ascii=False)
+    out.write("\n")
+os.replace(temp_path, path)
+MERGE
+    rc=$?
+    case $rc in
+        0) echo "[images] merged the images section into $path" ;;
+        3) echo "[images] installed run config already carries this images section ($path)." ;;
+        *) echo "[images] error: failed to sync the images section into $path." >&2
+           return 1 ;;
+    esac
+    return 0
 }
 
 version_newer() { # true when $1 is newer than $2 (dot-separated numbers)
@@ -896,6 +995,20 @@ if [[ $stop -eq 1 ]]; then
     fi
     echo "Model stopped successfully."
     exit 0
+fi
+
+# Image generation: when the config declares an "images" section, persist it
+# into the model's installed run config before launching, so the
+# POST /v1/images/generations route survives every launch (see
+# sync_images_section). Skipped for --stop (nothing is launched) and --dry-run
+# (the plan is printed without touching files).
+images_json="$(awk -F '\t' '$1 == "IMAGES" { print $2; exit }' <<<"$parsed")"
+if [[ -n "$images_json" ]]; then
+    if [[ $dry_run -eq 1 ]]; then
+        echo "[dry-run] config declares an images section; it would be merged into the installed run config at launch."
+    else
+        sync_images_section "$images_json" || exit 1
+    fi
 fi
 
 arguments=(launch --model "$(cfg_get model)" --context "$(cfg_get context)")

@@ -72,6 +72,76 @@ function Get-StrataComponentsDir {
     return (Join-Path $localAppData 'Strata\components')
 }
 
+function Get-StrataInstallDir {
+    # Where Strata keeps the run configs of installed models: the base config
+    # that `strata launch` regenerates the private launch config from on every
+    # launch. STRATA_INSTALL_DIR overrides the location (the same variable
+    # Strata itself honours).
+    if ($env:STRATA_INSTALL_DIR) {
+        return $env:STRATA_INSTALL_DIR
+    }
+    $localAppData = $env:LOCALAPPDATA
+    if (-not $localAppData) {
+        $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
+    }
+    return (Join-Path $localAppData 'Strata\install')
+}
+
+function Sync-ImagesSection {
+    # Persists the config's "images" section (image generation:
+    # POST /v1/images/generations) into the model's installed run config,
+    # <install dir>\strata-<family>-<model>.json. `strata launch` deep-copies
+    # that installed config into the private launch config on every launch, so
+    # a section living only in the launch config is dropped by the next
+    # restart; the installed config is the one place that survives every
+    # launch. A config that declares no images section is left untouched.
+    param([Parameter(Mandatory = $true)][object]$Config)
+
+    if (-not $Config.family) {
+        throw "The config declares an 'images' section but has no 'family': family is needed to locate the installed run config."
+    }
+
+    $installDir = Get-StrataInstallDir
+    if (-not (Test-Path -LiteralPath $installDir -PathType Container)) {
+        Write-Warning "[images] install directory not found ($installDir): nothing to sync. The images section applies once the model has been installed (run this launcher again afterwards)."
+        return
+    }
+
+    # The installed run config is named strata-<tag>.json with tag = family tag
+    # + model (lower case); the family tag is normally the family name itself.
+    # When the straight guess is missing, fall back to any installed config
+    # whose name ends with this model.
+    $modelLower = $Config.model.ToLowerInvariant()
+    $path = Join-Path $installDir ('strata-' + $Config.family.ToLowerInvariant() + '-' + $modelLower + '.json')
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $found = @(Get-ChildItem -LiteralPath $installDir -Filter 'strata-*.json' -File |
+            Where-Object { $_.Name.ToLowerInvariant().EndsWith($modelLower + '.json') })
+        if ($found.Count -eq 0) {
+            Write-Warning "[images] no installed run config for $($Config.family) $($Config.model) in ${installDir}: skipping the images sync (the first launch installs the model; run this launcher again afterwards)."
+            return
+        }
+        if ($found.Count -gt 1) {
+            throw "Several installed run configs in $installDir match $($Config.model) ($($found.Name -join ', ')): cannot tell which one the images section belongs to."
+        }
+        $path = $found[0].FullName
+    }
+
+    $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    if ($json.images) {
+        if (($json.images | ConvertTo-Json -Depth 32) -eq ($Config.images | ConvertTo-Json -Depth 32)) {
+            Write-Host "[images] installed run config already carries this images section ($path)."
+            return
+        }
+    }
+    $json | Add-Member -NotePropertyName 'images' -NotePropertyValue $Config.images -Force
+    $tempPath = "$path.tmp"
+    # UTF-8 without BOM: the file is read back by Strata's Python JSON loader.
+    [System.IO.File]::WriteAllText($tempPath, ($json | ConvertTo-Json -Depth 32) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tempPath -Destination $path -Force
+    $backend = if ($Config.images.backend) { $Config.images.backend } else { '?' }
+    Write-Host "[images] merged the images section (backend '$backend') into $path"
+}
+
 function Get-FolderVersion {
     # Parses the leading version of a package folder name
     # ("0.1.84-windows-x86_64-hip-rdna2" -> 0.1.84); $null when the name does
@@ -654,6 +724,19 @@ function Invoke-ModelPreWarm {
         Write-Host '[prewarm] Warmup request completed successfully.'
     } catch {
         Write-Warning "[prewarm] Warmup request failed: $($_.Exception.Message)"
+    }
+}
+
+# Image generation: when the config declares an "images" section, persist it
+# into the model's installed run config before launching, so the
+# POST /v1/images/generations route survives every launch (see
+# Sync-ImagesSection). Skipped for -Stop (nothing is launched — it exits
+# above) and -DryRun (the plan is printed without touching files).
+if ($config.images) {
+    if ($DryRun) {
+        Write-Host "[dry-run] config declares an images section (backend '$($config.images.backend)'); it would be merged into the installed run config at launch."
+    } else {
+        Sync-ImagesSection -Config $config
     }
 }
 

@@ -87,6 +87,7 @@ of PowerShell's `-Console` and forces `noTui` off. `--dry-run` and
 | `spec-min-p` | No | `--set spec-min-p=…` |
 | `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
+| `images` | No | Persisted into the installed run config before launch — the image-generation route (see [Image generation](#image-generation)) |
 
 ### GPU selection
 
@@ -201,6 +202,54 @@ through the CLI's `--set KEY=VALUE` passthrough (e.g. `spec` becomes
   "vram-reserve-mib": 1024
 }
 ```
+
+### Image generation
+
+The optional `images` parameter is a JSON object describing Strata's image
+generation route (`POST /v1/images/generations`). `strata launch` regenerates
+the private launch config from the model's *installed run config* on every
+launch, so a section that lives only in the launch config is dropped by the
+next restart. The launcher therefore persists the section declared here into
+the installed run config — `%LOCALAPPDATA%\Strata\install\strata-<family>-<model>.json`
+on Windows, `$XDG_DATA_HOME/strata/install/strata-<family>-<model>.json` on
+Linux/macOS (override with `STRATA_INSTALL_DIR`) — before launching, and every
+generated launch config inherits it. `family` is required when `images` is
+declared. The sync is idempotent and only runs on real launches (never with
+`-Stop` or `-DryRun`); a config that declares no `images` section leaves the
+installed run config untouched.
+
+The section itself is produced by Strata's image installer
+(`terminal/tools/image/install.py` in the Strata repository); copy it verbatim
+into the config:
+
+```json
+{
+  "images": {
+    "model_name": "qwen-image-2.1-turbo",
+    "exe": "D:\\Strata\\terminal\\engine-image\\sd-cli.exe",
+    "backend": "vulkan",
+    "quant": "Q4_K_M",
+    "diffusion_model": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen-image-2.1-turbo-Q4_K_M.gguf",
+    "vae": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen_image_2.1_vae_bf16.safetensors",
+    "llm": "D:\\Strata\\models\\qwen-image-2.1-turbo\\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
+    "args": ["--diffusion-fa", "--vae-tiling", "--vae-tile-overlap", "0.25"],
+    "gpu_policy": "keep",
+    "uma": false,
+    "sd_cpp": "2988060",
+    "gpu": 0
+  }
+}
+```
+
+Notes:
+
+- `backend: "vulkan"` is the documented backend for AMD GPUs on Windows: the
+  driver JIT-compiles the diffusion shaders, so no GPU-specific HIP kernels
+  are needed.
+- `gpu` is the **Vulkan** device index (not the HIP index the chat engine's
+  `gpu` uses); check `vulkaninfo --summary` for the ordering.
+- `gpu_policy: "keep"` never unloads the chat engine's card — required when a
+  second card runs the chat model.
 
 ### Environment variables
 

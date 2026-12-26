@@ -9,7 +9,7 @@
   "mtp": "on",
   "spec": 2,
   "spec-min-p": 0.5,
-  "vram-reserve-mib": 1024,
+  "vram-reserve-mib": 0,
   "vision": "cpu",
   "access": "lan",
   "listen": "192.168.1.11",
@@ -23,5 +23,19 @@
   "env": {
     "STRATA_ENGINE_BACKEND": "hip-rdna2",
     "STRATA_RDNA2_PERF": "0"
+  },
+  "images": {
+    "model_name": "qwen-image-2.1-turbo",
+    "exe": "D:\\git\\Strata\\terminal\\engine-image\\sd-cli.exe",
+    "backend": "vulkan",
+    "quant": "Q4_K_M",
+    "diffusion_model": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen-image-2.1-turbo-Q4_K_M.gguf",
+    "vae": "D:\\Strata\\models\\qwen-image-2.1-turbo\\qwen_image_2.1_vae_bf16.safetensors",
+    "llm": "D:\\Strata\\models\\qwen-image-2.1-turbo\\Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
+    "args": ["--diffusion-fa", "--vae-tiling", "--vae-tile-overlap", "0.25"],
+    "gpu_policy": "keep",
+    "uma": false,
+    "sd_cpp": "2988060",
+    "gpu": 0
   }
 }
