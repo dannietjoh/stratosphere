@@ -19,7 +19,7 @@ Endpoints
   GET  /health                  status JSON: busy/queued, totals, the last job's figures
   GET  /                        the endpoint list
 
-Run:  python image_server.py --config ..\\config\\image-server.json    (or start-image-server.ps1 / .sh)
+Run:  python image_server.py --config ..\\config\\image-server.json    (or image-server.ps1 / .sh)
 
 One sd-cli process per request: the model loads from the page cache each time (a few seconds) and no image
 memory stays on the GPU between images.  Qwen-Image-2.1-Turbo is under the Qwen Research License, not Apache

@@ -1,4 +1,4 @@
-# Strata
+# Stratosphere
 
 Repository for launching and managing local Strata model instances.
 
@@ -257,6 +257,17 @@ Notes:
   Vulkan index (`vulkaninfo --summary` lists it).
 - `gpu_policy: "keep"` never unloads the chat engine's card — required when a
   second card runs the chat model.
+
+### Standalone image server
+
+Strata's built-in image route shares one queue with the chat server — an image
+job takes the service's turn, so chat waits for it and the other way round. The
+`image-server/` directory holds a small standalone OpenAI-compatible image
+server that runs the same Qwen-Image model on its own port, its own GPU pin and
+its own one-job queue, completely apart from the chat server: image jobs never
+touch it. Start it with `image-server\image-server.ps1` (or `image-server.sh`);
+see [image-server/README.md](image-server/README.md) for the config, the
+endpoints and the tests.
 
 ### Environment variables
 

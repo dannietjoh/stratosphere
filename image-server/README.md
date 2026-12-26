@@ -21,14 +21,14 @@ stored-file retention, and the same flatten-to-white behaviour.
 ## Running it
 
 ```powershell
-.\image-server\start-image-server.ps1              # foreground, default config ..\config\image-server.json
-.\image-server\start-image-server.ps1 -Stop        # stop the running server
-.\image-server\start-image-server.ps1 -Config ..\config\other.json -Python C:\path\to\python.exe
+.\image-server\image-server.ps1                    # foreground, default config ..\config\image-server.json
+.\image-server\image-server.ps1 -Stop              # stop the running server
+.\image-server\image-server.ps1 -Config ..\config\other.json -Python C:\path\to\python.exe
 ```
 
 ```sh
-./image-server/start-image-server.sh               # foreground
-./image-server/start-image-server.sh --stop
+./image-server/image-server.sh                     # foreground
+./image-server/image-server.sh --stop
 ```
 
 Python is resolved in this order: `-Python`, the config's `python` key, `python` on PATH, `py -3`.

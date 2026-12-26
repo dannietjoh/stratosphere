@@ -9,11 +9,11 @@
     `py -3`.  With -Stop, stops the running server: its PID file first, then whatever listens on the
     config's port.
 .EXAMPLE
-    .\start-image-server.ps1
+    .\image-server.ps1
 .EXAMPLE
-    .\start-image-server.ps1 -Stop
+    .\image-server.ps1 -Stop
 .EXAMPLE
-    .\start-image-server.ps1 -Config ..\config\image-server.json -Python C:\path\to\python.exe
+    .\image-server.ps1 -Config ..\config\image-server.json -Python C:\path\to\python.exe
 #>
 param(
     [string]$Config = (Join-Path $PSScriptRoot '..\config\image-server.json'),

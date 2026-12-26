@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Starts the standalone Qwen-Image image server (image_server.py), completely apart from the Strata chat
 # server.  Usage:
-#   ./start-image-server.sh [config.json]          run it in the foreground
-#   ./start-image-server.sh --stop [config.json]   stop the running server (via its PID file)
+#   ./image-server.sh [config.json]          run it in the foreground
+#   ./image-server.sh --stop [config.json]   stop the running server (via its PID file)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STOP=0
