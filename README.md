@@ -6,25 +6,26 @@ Repository for launching and managing local Strata model instances.
 
 | Script | Description |
 |--------|-------------|
-| `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a JSON config file passed as an argument. |
+| `strata-launch.ps1` | Launches a Strata model with all parameters sourced from a YAML config file passed as an argument (absolute path). |
 | `strata-launch.sh` | Bash equivalent of `strata-launch.ps1` for Linux, macOS and WSL. |
 
 ## Usage
 
 1. Create a YAML config file in `D:\Strata\config` (use `config.example.yaml` as a template), e.g. `D:\Strata\config\q2_0.yaml`. JSON configs are still accepted — JSON is a subset of the YAML this repo reads — but new configs are YAML.
-2. Run the script, passing the config file name as an argument:
+2. Run the script, passing the absolute path to the config file as an argument:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.yaml
+   .\strata-launch.ps1 D:\Strata\config\q2_0.yaml
    ```
 
-   An absolute path to the config file is also accepted.
+   The config path must be absolute — the script uses it as-is, with no
+   config-directory fallback.
 
    An optional `-Console` switch can be passed to force `noTui` off — i.e., run
    with the TUI even when the config sets `noTui` to true:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.yaml -Console
+   .\strata-launch.ps1 D:\Strata\config\q2_0.yaml -Console
    ```
 
    Two further switches tune the [engine-package switching](#engine-package-switching):
@@ -33,7 +34,7 @@ Repository for launching and managing local Strata model instances.
    `-NoEngineSwap` skips the repair entirely:
 
    ```powershell
-   .\strata-launch.ps1 q2_0.yaml -DryRun
+   .\strata-launch.ps1 D:\Strata\config\q2_0.yaml -DryRun
    ```
 
 The script loads all launch parameters from the config file and invokes, for example:
@@ -50,13 +51,12 @@ config files. It requires `bash`, `python3` (for YAML config parsing —
 CLI on the `PATH`:
 
 ```bash
-./strata-launch.sh q2_0.yaml              # resolved against $STRATA_CONFIG_DIR
-./strata-launch.sh /path/to/config.json --console
+./strata-launch.sh /mnt/d/Strata/config/q2_0.yaml        # absolute path required
+./strata-launch.sh /mnt/d/Strata/config/q2_0.yaml --console
 ```
 
-Relative config names resolve against `$STRATA_CONFIG_DIR`, which defaults to
-`~/.config/strata` — set it to point at your config directory (for example the
-`D:\Strata\config` folder when running from WSL). `--console` is the equivalent
+The config path must be absolute — both launchers use it as-is, with no
+config-directory fallback. `--console` is the equivalent
 of PowerShell's `-Console` and forces `noTui` off. `--dry-run` and
 `--no-engine-swap` are the equivalents of PowerShell's `-DryRun` and
 `-NoEngineSwap`.

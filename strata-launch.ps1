@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [string] $ConfigName,
+    [string] $ConfigPath,
 
     # Force noTui off (launch with the console/TUI) regardless of the config.
     [switch] $Console,
@@ -18,15 +18,13 @@ param(
     [switch] $Stop
 )
 
-$configDir = 'D:\Strata\config'
-$configPath = if ([System.IO.Path]::IsPathRooted($ConfigName)) {
-    $ConfigName
-} else {
-    Join-Path $configDir $ConfigName
+# The config path is used as-is: it must be absolute (no config-dir fallback).
+if (-not [System.IO.Path]::IsPathRooted($ConfigPath)) {
+    throw "Config path must be absolute: $ConfigPath (e.g. D:\Strata\config\q2_0.yaml)"
 }
 
-if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-    throw "Config file not found: $configPath"
+if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+    throw "Config file not found: $ConfigPath"
 }
 
 # Configs are YAML (JSON is still accepted — it is a subset), read through
@@ -34,13 +32,13 @@ if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
 $pyCmd = Get-Command python -ErrorAction SilentlyContinue
 if (-not $pyCmd) { $pyCmd = Get-Command py -ErrorAction SilentlyContinue }
 if (-not $pyCmd) {
-    throw "python is required to read YAML config files (install Python 3 or put it on PATH): $configPath"
+    throw "python is required to read YAML config files (install Python 3 or put it on PATH): $ConfigPath"
 }
-$pyArgs = @((Join-Path $PSScriptRoot 'yamlite.py'), '--to-json', $configPath)
+$pyArgs = @((Join-Path $PSScriptRoot 'yamlite.py'), '--to-json', $ConfigPath)
 if ($pyCmd.Name -eq 'py') { $pyArgs = @('-3') + $pyArgs }
 $configRaw = & $pyCmd.Source @pyArgs
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to parse config file as YAML: $configPath"
+    throw "Failed to parse config file as YAML: $ConfigPath"
 }
 $config = ($configRaw | Out-String) | ConvertFrom-Json
 

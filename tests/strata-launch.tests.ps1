@@ -175,8 +175,12 @@ Describe 'strata-launch.ps1' {
         }
 
         It 'throws when the config file does not exist' {
-            $missing = Join-Path $env:TEMP ('strata-nope-' + [guid]::NewGuid().ToString() + '.json')
+            $missing = Join-Path $env:TEMP ('strata-nope-' + [guid]::NewGuid().ToString() + '.yaml')
             { & $scriptPath $missing } | Should Throw
+        }
+
+        It 'throws when the config path is not absolute' {
+            { & $scriptPath 'q2_0.yaml' } | Should Throw
         }
     }
 

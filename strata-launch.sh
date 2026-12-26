@@ -11,10 +11,8 @@
 #   ./strata-launch.sh <config> [--console]
 #
 # Config resolution:
-#   * An absolute path (POSIX "/..." or Windows-style "D:\..." / "D:/...")
-#     is used as-is.
-#   * Otherwise the name is resolved against $STRATA_CONFIG_DIR, which
-#     defaults to $HOME/.config/strata.
+#   The config path must be absolute (POSIX "/..." or Windows-style
+#   "D:\..." / "D:/..."); it is used as-is.
 #
 # Dependencies: bash 3.2+, python3 (YAML parsing), strata on PATH.
 
@@ -31,9 +29,8 @@ Launches a Strata model instance; all parameters are sourced from a YAML
 config file (the bash equivalent of strata-launch.ps1).
 
 Arguments:
-  <config>      Config file name, resolved against $STRATA_CONFIG_DIR
-                (default: ~/.config/strata), or an absolute path (POSIX or
-                Windows-style).
+  <config>      Absolute path to the YAML config (POSIX "/..." or
+                Windows-style "D:\..." / "D:/..."); used as-is.
 
 Options:
   --console          Force noTui off (launch with the console/TUI) regardless
@@ -47,8 +44,6 @@ Options:
   -h, --help         Show this help and exit.
 
 Environment:
-  STRATA_CONFIG_DIR        Directory that relative config names are resolved
-                           against.
   STRATA_COMPONENTS_DIR    Directory that Strata's engine packages live in;
                            used to look up GPU names (default:
                            ~/.local/share/strata/components, honouring
@@ -109,17 +104,16 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$config_arg" ]]; then
-    echo "Error: a config file name or path is required." >&2
+    echo "Error: an absolute config path is required." >&2
     usage >&2
     exit 2
 fi
 
-config_dir="${STRATA_CONFIG_DIR:-$HOME/.config/strata}"
-if [[ "$config_arg" == /* || "$config_arg" =~ ^[A-Za-z]:[\\/] ]]; then
-    config_path="$config_arg"
-else
-    config_path="$config_dir/$config_arg"
+if [[ ! "$config_arg" == /* && ! "$config_arg" =~ ^[A-Za-z]:[\\/] ]]; then
+    echo "Config path must be absolute: $config_arg (POSIX /... or Windows D:\\...)" >&2
+    exit 2
 fi
+config_path="$config_arg"
 
 if [[ ! -f "$config_path" ]]; then
     echo "Config file not found: $config_path" >&2

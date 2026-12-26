@@ -42,7 +42,7 @@ STUB_ARGS="$TEST_TMP/stub-args.txt"
 STUB_ENV="$TEST_TMP/stub-env.txt"
 STUB_COUNT="$TEST_TMP/stub-launch-count.txt"
 STUB_MONITOR_ARGS="$TEST_TMP/stub-monitor-args.txt"
-mkdir -p "$TEST_TMP/bin" "$TEST_TMP/configdir"
+mkdir -p "$TEST_TMP/bin"
 cat >"$TEST_TMP/bin/strata" <<'STUB'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "status" && -n "${STRATA_STUB_STATUS_JSON:-}" ]]; then
@@ -86,7 +86,6 @@ export PATH="$TEST_TMP/bin:$PATH"
 export STRATA_STUB_ARGS_FILE="$STUB_ARGS"
 export STRATA_STUB_ENV_FILE="$STUB_ENV"
 export STRATA_STUB_MONITOR_ARGS_FILE="$STUB_MONITOR_ARGS"
-export STRATA_CONFIG_DIR="$TEST_TMP/configdir"
 
 # Start from a clean slate: none of the variables the launcher may set are
 # predefined (WSL imports Windows user env vars, which could include
@@ -348,13 +347,14 @@ else
 fi
 unset STRATA_STUB_ALREADY_SERVING
 
-relative='model: q2_0
-context: 256k'
-printf '%s' "$relative" >"$TEST_TMP/configdir/relative-test.yaml"
+# Test: rejects a config path that is not absolute (there is no config-dir
+# fallback any more — the path is used as-is).
 run_launcher 'relative-test.yaml'
-args="$(stub_args)"
-assert_eq 'resolves relative names against STRATA_CONFIG_DIR' "$RC" '0'
-assert_contains 'relative config passes --model' "$args" '--model q2_0'
+if [[ $RC -eq 2 ]] && [[ "$(stderr_text)" == *"Config path must be absolute"* ]]; then
+    ok 'rejects a non-absolute config path'
+else
+    bad 'rejects a non-absolute config path' "rc=$RC stderr=$(stderr_text)"
+fi
 
 # --- Context: API key handling ---------------------------------------------
 
