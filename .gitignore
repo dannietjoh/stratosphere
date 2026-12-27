@@ -3,10 +3,6 @@ apikeys/
 *.key
 *.apikey
 
-# Strata server configs live outside this repo (D:\Strata\config) and must
-# never be committed; this guard catches copies placed inside the repo.
-config/
-
 # Logs and temporary files
 *.log
 *.tmp
