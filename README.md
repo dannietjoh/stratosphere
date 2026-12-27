@@ -83,6 +83,50 @@ equivalent of PowerShell's `-DryRun`.
 | `kv` | No | `--kv` (KV format, e.g. `int8`, `q4_0`, `fp16`) |
 | `mtp` | No | `--mtp` (`on`, `off` or `auto`) |
 | `vision` | No | `--vision` (enable vision/multimodal support, e.g. `on`, `off`, `cpu` or `gpu`) |
+| `preset` | No | `--preset` — start from a saved preset (other fields change it for this start) |
+| `modelPath` | No | `--model-path` — use model files you already have (a folder or one GGUF) |
+| `customLabel` | No | `--custom-label` — with `modelPath`: the name your own build is listed under |
+| `enginePath` | No | `--engine-path` — hy4-flash: locally built Strata engine |
+| `packPath` | No | `--pack-path` — hy4-flash: prepared pack directory |
+| `expertVram` | No | `--expert-vram` — hy4-flash: resident GPU expert budget (GiB) |
+| `residentExperts` | No | `--resident-experts` when true — hy4-flash: split trunk experts across GPU and RAM |
+| `dflyModel` | No | `--dfly-model` — hy4-flash: external DFly2.1 draft GGUF |
+| `draftTokens` | No | `--draft-tokens` — hy4-flash: speculative tokens per verify window (1..7) |
+| `dataDir` | No | `--data-dir` — where downloaded model files are stored |
+| `moveData` | No | `--move-data` when true — with `dataDir`: move the models you already have |
+| `visionMode` | No | `--vision-mode` — where the picture encoder runs (`cpu` or `gpu`) |
+| `parallel` | No | `--parallel` — requests answered at the same time (1 to 64) |
+| `drafting` | No | `--drafting` — which drafter guesses words ahead (`auto`, `mtp`, `dflash2`, `dfly` or `off`) |
+| `draft` | No | `--draft` — Inkling-2-Mini: ask for the DFlash 2 drafter by name (`on` or `off`) |
+| `draftVocab` | No | `--draft-vocab` — which tokens the drafter may guess (`cjk`, `en`, `cyrillic`, `fr` or `latin`) |
+| `splitEngine` | No | `--split-engine` — NVIDIA multi-card: the engine that splits every layer across cards (`auto`, `on` or `off`) |
+| `thinking` | No | `--thinking` — Ling-3.2-Air: think before answering (`on` or `off`) |
+| `effort` | No | `--effort` — Qwen4-35B-A3B: how hard it thinks (`off`, `low`, `high` or `xhigh`) |
+| `loop` | No | `--loop` — Qwen4-35B-A3B: looped transformer loops (`on` or `off`) |
+| `ple` | No | `--ple` — Qwen4-35B-A3B: the PLE n-gram table (`q4`, `q8`, `default` or `bf16`) |
+| `tier` | No | `--tier` — Ling-3.2-Air: where its experts live (`auto`, `A`, `B` or `C`) |
+| `vramBudgetGib` | No | `--vram-budget-gib` — Ling-3.2-Air: use at most N GiB of the card |
+| `ramBudgetGib` | No | `--ram-budget-gib` — Ling-3.2-Air: engine RAM cap (GiB) |
+| `turboSsd` | No | `--turbo-ssd` when true — Ling-3.2-Air tier C: faster cold expert reads |
+| `expertSkip` | No | `--expert-skip` — Ling-3.2-Air: skip experts that carry little routing weight (`medium`) |
+| `cpuCoexec` | No | `--cpu-coexec` — Ling-3.2-Air: CPU threads on the off-card experts |
+| `backend` | No | `--backend` — GPU make on multi-make PCs (`nvidia`, `amd`, `intel` or `auto`) |
+| `gpuRoles` | No | `--gpu-roles` — a role per card, e.g. `1=main,0=helper` |
+| `tune` | No | `--tune` — find the fastest settings first (`quick`, `thorough` or `skip`) |
+| `tuneAllowSmall` | No | `--tune-allow-small` when true — let the tuner also try settings that can change answers slightly |
+| `turbo` | No | `--turbo` when true — Inkling-2-Mini: skip the experts that matter least |
+| `turboMax` | No | `--turbo-max` when true — like `turbo` but skips more |
+| `fastKernels` | No | `--fast-kernels` when true — Inkling-2-Mini: the card's whole fast kernel set |
+| `deterministic` | No | `--deterministic` when true — the same prompt and settings give the same answer on every run |
+| `poolCores` | No | `--pool-cores` — pin the CPU workers to logical processors, e.g. `2,4,6,8` or `2-14:2` |
+| `newKey` | No | `--new-key` when true — make a new API key |
+| `noApiKey` | No | `--no-api-key` when true — share beyond this computer without an API key |
+| `retune` | No | `--retune` when true — with `tune`: measure again even when already tuned |
+| `restart` | No | `--restart` when true — stop a running instance and start these choices (skips the already-running check) |
+| `open` | No | `--open` when true — open the server's web page once it is serving |
+| `plan` | No | `--plan` when true — show what would happen and exit; nothing is launched, attached to or pre-warmed |
+| `feed` | No | `--feed` — where the signed update feed (engine downloads) is |
+| `output` | No | `--output` — `human` or `json` |
 | `preWarm` | No | Pre-warm the model after launch by polling for readiness and sending a minimal request (compensates for Strata's lack of built-in pre-warming) |
 | `kv-resident` | No | `--set kv-resident=…` |
 | `expert-cache` | No | `--set expert-cache=…` |
@@ -92,6 +136,21 @@ equivalent of PowerShell's `-DryRun`.
 | `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
 | `images` | No | Persisted into the installed run config before launch — the legacy built-in image route (see [Image generation](#image-generation)) |
+
+Notes on the table:
+
+- `model` and `context` stay required even when `preset` or `modelPath` is set —
+  the launcher validates them before anything else.
+- Value fields (like `kv`, `mtp`, `vision`) are passed to `strata` only when
+  present and non-empty; boolean fields (like `yes`, `noTui`) add their flag
+  only when `true`.
+- `apiKey` is deliberately not exposed as `--api-key` — the key is handed to
+  `strata` via `--api-key-env` so it never appears on the command line (see
+  [API keys](#api-keys)). `newKey` and `noApiKey` manage the key without
+  exposing it.
+- The management subcommands of `strata launch` (`--stop`, `--status`,
+  `--list-presets`, `--delete-preset`, `--show-key`) are not config fields:
+  `--stop` is covered by the launcher's own `-Stop` / `--stop` switch.
 
 ### GPU selection
 

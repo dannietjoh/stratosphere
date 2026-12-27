@@ -446,6 +446,131 @@ Describe 'strata-launch.ps1' {
         }
     }
 
+    Context 'Additional launch parameters' {
+
+        It 'passes the additional value parameters when present' {
+            $config = Get-MinimalConfig
+            $config['preset'] = 'Office'
+            $config['modelPath'] = 'D:\models\my-build'
+            $config['customLabel'] = 'my-build'
+            $config['parallel'] = 4
+            $config['drafting'] = 'auto'
+            $config['thinking'] = 'on'
+            $config['effort'] = 'high'
+            $config['backend'] = 'amd'
+            $config['gpuRoles'] = '1=main,0=helper'
+            $config['tune'] = 'quick'
+            $config['poolCores'] = '2,4,6,8'
+            $config['feed'] = 'https://feed.example'
+            $config['output'] = 'json'
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--preset Office'
+            # The model path contains backslashes, which are regex escapes in
+            # Should Match — assert the flag and a backslash-free piece of it.
+            $args | Should Match '--model-path'
+            $args | Should Match 'my-build'
+            $args | Should Match '--custom-label my-build'
+            $args | Should Match '--parallel 4'
+            $args | Should Match '--drafting auto'
+            $args | Should Match '--thinking on'
+            $args | Should Match '--effort high'
+            $args | Should Match '--backend amd'
+            $args | Should Match '--gpu-roles 1=main,0=helper'
+            $args | Should Match '--tune quick'
+            $args | Should Match '--pool-cores 2,4,6,8'
+            $args | Should Match '--feed https://feed.example'
+            $args | Should Match '--output json'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'passes the additional boolean flags when true' {
+            $config = Get-MinimalConfig
+            $config['residentExperts'] = $true
+            $config['moveData'] = $true
+            $config['turboSsd'] = $true
+            $config['tuneAllowSmall'] = $true
+            $config['turboMax'] = $true
+            $config['fastKernels'] = $true
+            $config['deterministic'] = $true
+            $config['newKey'] = $true
+            $config['noApiKey'] = $true
+            $config['retune'] = $true
+            $config['open'] = $true
+            $path = New-TestConfig $config
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--resident-experts'
+            $args | Should Match '--move-data'
+            $args | Should Match '--turbo-ssd'
+            $args | Should Match '--tune-allow-small'
+            $args | Should Match '--turbo-max'
+            $args | Should Match '--fast-kernels'
+            $args | Should Match '--deterministic'
+            $args | Should Match '--new-key'
+            $args | Should Match '--no-api-key'
+            $args | Should Match '--retune'
+            $args | Should Match '--open'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'still launches with --restart when the model is already running' {
+            # The stub's status snapshot reports a loaded, ready model: without
+            # restart the launcher would stop at the already-running check, with
+            # restart it must pass --restart so strata does the restart itself.
+            $env:STRATA_STUB_STATUS_DEVICES = '{"snapshot":{"model":{"loaded":true},"instance":{"state":"ready"}}}'
+            $config = Get-MinimalConfig
+            $config['restart'] = $true
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--restart'
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'still launches with --plan when the model is already running' {
+            $env:STRATA_STUB_STATUS_DEVICES = '{"snapshot":{"model":{"loaded":true},"instance":{"state":"ready"}}}'
+            $config = Get-MinimalConfig
+            $config['plan'] = $true
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Match '--plan'
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'stops at the already-running check when neither restart nor plan is set' {
+            # Same running snapshot: without the flags the launcher must not
+            # launch at all (this is what makes the two tests above meaningful).
+            $env:STRATA_STUB_STATUS_DEVICES = '{"snapshot":{"model":{"loaded":true},"instance":{"state":"ready"}}}'
+            $config = Get-MinimalConfig
+            $path = New-TestConfig $config
+            Remove-Item -LiteralPath $env:STRATA_STUB_ARGS_FILE -Force -ErrorAction SilentlyContinue
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match 'launch'
+            Remove-Item Env:\STRATA_STUB_STATUS_DEVICES -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+
+        It 'omits the additional parameters when absent' {
+            $path = New-TestConfig (Get-MinimalConfig)
+            & $scriptPath $path
+            $args = Get-Content -LiteralPath $env:STRATA_STUB_ARGS_FILE -Raw
+            $args | Should Not Match '--preset'
+            $args | Should Not Match '--parallel'
+            $args | Should Not Match '--turbo'
+            $args | Should Not Match '--restart'
+            $args | Should Not Match '--plan'
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     Context 'Environment variables from config' {
 
         AfterEach {

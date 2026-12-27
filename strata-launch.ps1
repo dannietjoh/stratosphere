@@ -455,15 +455,11 @@ $arguments = @(
     '--context', $config.context
 )
 
-if ($config.access) {
-    $arguments += '--access', $config.access
-}
-if ($config.listen) {
-    $arguments += '--listen', $config.listen
-}
-if ($null -ne $config.port) {
-    $arguments += '--port', $config.port
-}
+# Fields with extra logic stay in their own blocks (the API key never touches
+# the command line, noTui obeys the -Console switch, gpu resolves names to
+# card numbers); every other optional parameter lives in the passthrough
+# tables further down.
+
 # API key: handed to strata via --api-key-env so the key never appears in the
 # process command line (which is readable by every process on the machine).
 # `apiKeyEnv` names an environment variable that already holds the key (e.g. a
@@ -475,30 +471,95 @@ if ($config.apiKeyEnv) {
     [System.Environment]::SetEnvironmentVariable('STRATA_API_KEY', [string]$config.apiKey, 'Process')
     $arguments += '--api-key-env', 'STRATA_API_KEY'
 }
-if ($config.family) {
-    $arguments += '--family', $config.family
-}
-if ($config.savePreset) {
-    $arguments += '--save-preset', $config.savePreset
-}
+# noTui: the -Console switch forces it off regardless of the config.
 if ($config.noTui -and -not $Console) {
     $arguments += '--no-tui'
-}
-if ($config.yes) {
-    $arguments += '--yes'
 }
 if ($null -ne $config.gpu -and -not [string]::IsNullOrWhiteSpace([string]$config.gpu)) {
     $gpuSelection = Resolve-GpuSelection ([string]$config.gpu)
     $arguments += '--gpu', $gpuSelection
 }
-if ($config.kv) {
-    $arguments += '--kv', $config.kv
+
+# Every other optional `strata launch` parameter lives in the two tables below.
+# Value fields are passed straight through when present and non-empty; boolean
+# fields add their flag when true. The README's config-parameter table carries
+# the full inventory.
+
+# Value-valued fields: config field -> strata flag.
+$valueFields = [ordered]@{
+    # what to run
+    preset        = 'preset'           # start from a saved preset
+    modelPath     = 'model-path'       # use model files you already have
+    customLabel   = 'custom-label'     # name for --model-path builds
+    family        = 'family'           # the model family when several offer the size
+    savePreset    = 'save-preset'      # save these choices under this name
+    dataDir       = 'data-dir'         # where downloaded model files are stored
+
+    # engine picks and speed
+    enginePath    = 'engine-path'      # hy4-flash: locally built engine
+    packPath      = 'pack-path'        # hy4-flash: prepared pack
+    expertVram    = 'expert-vram'      # hy4-flash: resident GPU expert budget (GiB)
+    dflyModel     = 'dfly-model'       # hy4-flash: external DFly2.1 draft GGUF
+    draftTokens   = 'draft-tokens'     # hy4-flash: speculative tokens per verify window
+    kv            = 'kv'               # conversation memory format (int8, q4_0, fp16, ...)
+    visionMode    = 'vision-mode'      # where the picture encoder runs (cpu|gpu)
+    vision        = 'vision'           # picture reading (on, off, cpu or gpu)
+    mtp           = 'mtp'              # the draft layer that makes answers faster (on|off|auto)
+    drafting      = 'drafting'         # which drafter guesses words ahead
+    draft         = 'draft'            # Inkling-2-Mini: ask for the DFlash 2 drafter
+    draftVocab    = 'draft-vocab'      # which tokens the drafter may guess
+    splitEngine   = 'split-engine'     # NVIDIA: split every layer across cards
+    thinking      = 'thinking'         # Ling-3.2-Air: think before answering
+    effort        = 'effort'           # Qwen4-35B-A3B: how hard it thinks
+    loop          = 'loop'             # Qwen4-35B-A3B: looped transformer loops
+    ple           = 'ple'              # Qwen4-35B-A3B: PLE n-gram table
+    tier          = 'tier'             # Ling-3.2-Air: where its experts live
+    vramBudgetGib = 'vram-budget-gib'  # Ling-3.2-Air: VRAM cap (GiB)
+    ramBudgetGib  = 'ram-budget-gib'   # Ling-3.2-Air: RAM cap (GiB)
+    expertSkip    = 'expert-skip'      # Ling-3.2-Air: skip low-weight experts
+    cpuCoexec     = 'cpu-coexec'       # Ling-3.2-Air: CPU threads on off-card experts
+    backend       = 'backend'          # nvidia|amd|intel|auto on multi-make PCs
+    gpuRoles      = 'gpu-roles'        # per-card roles, e.g. 1=main,0=helper
+    tune          = 'tune'             # quick|thorough|skip
+    poolCores     = 'pool-cores'       # pin CPU workers to logical processors
+    parallel      = 'parallel'         # requests answered at the same time
+
+    # serving
+    access        = 'access'           # local|lan|address|cloudflare|tailscale
+    listen        = 'listen'           # serve on this one address of this computer
+    port          = 'port'             # port (default 8080)
+    feed          = 'feed'             # signed update feed (engine downloads)
+    output        = 'output'           # human|json
 }
-if ($config.mtp) {
-    $arguments += '--mtp', $config.mtp
+foreach ($field in $valueFields.Keys) {
+    $value = $config.$field
+    if ($null -ne $value -and "$value" -ne '') {
+        $arguments += ('--' + $valueFields[$field]), ([string]$value)
+    }
 }
-if ($config.vision) {
-    $arguments += '--vision', $config.vision
+
+# Boolean fields: the flag is added when the field is true.
+$boolFields = [ordered]@{
+    yes             = 'yes'                # do not ask questions
+    residentExperts = 'resident-experts'   # hy4-flash: split trunk experts across GPU and RAM
+    moveData        = 'move-data'          # with data-dir: move the models you already have
+    turboSsd        = 'turbo-ssd'          # Ling-3.2-Air tier C: faster cold expert reads
+    tuneAllowSmall  = 'tune-allow-small'   # let the tuner try answer-changing settings
+    turbo           = 'turbo'              # Inkling-2-Mini: skip least-relevant experts
+    turboMax        = 'turbo-max'          # like turbo, skips more
+    fastKernels     = 'fast-kernels'       # Inkling-2-Mini: whole fast kernel set
+    deterministic   = 'deterministic'      # same prompt+settings -> same answer
+    newKey          = 'new-key'            # make a new API key
+    noApiKey        = 'no-api-key'         # share beyond this computer without a key
+    retune          = 'retune'             # measure again even when already tuned
+    restart         = 'restart'            # stop a running instance and start these choices
+    open            = 'open'               # open the server page once serving
+    plan            = 'plan'               # show what would happen and exit
+}
+foreach ($field in $boolFields.Keys) {
+    if ($config.$field) {
+        $arguments += ('--' + $boolFields[$field])
+    }
 }
 
 # Advanced engine settings: handed to the engine through the CLI's --set KEY=VALUE
@@ -530,18 +591,20 @@ $serverUrl = if ($config.listen) {
     "http://localhost:$port"
 }
 
-# Check if the model is already running before launching.
-$modelIsRunning = Test-ModelIsRunning -ServerUrl $serverUrl
-
-if ($modelIsRunning) {
-    # Model is already running.
-    if ($Console) {
-        Write-Host "Model is already running. Attaching to console..."
-        & strata monitor --url $serverUrl
-        return
-    } else {
-        Write-Host "Model is already running at $serverUrl"
-        return
+# Check if the model is already running before launching. A config that sets
+# `restart` or `plan` skips the check: --restart stops the running instance and
+# starts these choices itself; --plan exits before serving anything.
+if (-not $config.restart -and -not $config.plan) {
+    if (Test-ModelIsRunning -ServerUrl $serverUrl) {
+        # Model is already running.
+        if ($Console) {
+            Write-Host "Model is already running. Attaching to console..."
+            & strata monitor --url $serverUrl
+            return
+        } else {
+            Write-Host "Model is already running at $serverUrl"
+            return
+        }
     }
 }
 
@@ -566,6 +629,11 @@ if ($Console) {
 & strata @arguments
 $exitCode = $LASTEXITCODE
 if ($exitCode -eq 0) {
+    # --plan only showed what would happen; nothing is serving, so there is
+    # nothing to attach to and nothing to pre-warm.
+    if ($config.plan) {
+        return
+    }
     # If -Console is passed, attach to the monitor after successful launch.
     if ($Console) {
         Write-Host "Attaching to the model's console..."

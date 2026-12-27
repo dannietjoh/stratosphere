@@ -400,6 +400,82 @@ assert_contains 'passes only the engine settings that are present' "$args" '--se
 assert_not_contains 'omits absent --set prefill' "$args" '--set prefill'
 assert_not_contains 'omits absent --set expert-cache' "$args" '--set expert-cache'
 
+# --- Context: Additional launch parameters -----------------------------------
+
+printf ' Context: Additional launch parameters\n'
+
+config='{"model":"q2_0","context":"256k","preset":"Office","modelPath":"D:/models/my-build","customLabel":"my-build","parallel":4,"drafting":"auto","thinking":"on","effort":"high","backend":"amd","gpuRoles":"1=main,0=helper","tune":"quick","poolCores":"2,4,6,8","feed":"https://feed.example","output":"json"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+args="$(stub_args)"
+assert_contains 'passes --preset' "$args" '--preset Office'
+assert_contains 'passes --model-path' "$args" '--model-path D:/models/my-build'
+assert_contains 'passes --custom-label' "$args" '--custom-label my-build'
+assert_contains 'passes --parallel' "$args" '--parallel 4'
+assert_contains 'passes --drafting' "$args" '--drafting auto'
+assert_contains 'passes --thinking' "$args" '--thinking on'
+assert_contains 'passes --effort' "$args" '--effort high'
+assert_contains 'passes --backend' "$args" '--backend amd'
+assert_contains 'passes --gpu-roles' "$args" '--gpu-roles 1=main,0=helper'
+assert_contains 'passes --tune' "$args" '--tune quick'
+assert_contains 'passes --pool-cores' "$args" '--pool-cores 2,4,6,8'
+assert_contains 'passes --feed' "$args" '--feed https://feed.example'
+assert_contains 'passes --output' "$args" '--output json'
+
+config='{"model":"q2_0","context":"256k","residentExperts":true,"moveData":true,"turboSsd":true,"tuneAllowSmall":true,"turboMax":true,"fastKernels":true,"deterministic":true,"newKey":true,"noApiKey":true,"retune":true,"open":true}'
+path="$(new_config "$config")"
+run_launcher "$path"
+args="$(stub_args)"
+assert_contains 'passes --resident-experts' "$args" '--resident-experts'
+assert_contains 'passes --move-data' "$args" '--move-data'
+assert_contains 'passes --turbo-ssd' "$args" '--turbo-ssd'
+assert_contains 'passes --tune-allow-small' "$args" '--tune-allow-small'
+assert_contains 'passes --turbo-max' "$args" '--turbo-max'
+assert_contains 'passes --fast-kernels' "$args" '--fast-kernels'
+assert_contains 'passes --deterministic' "$args" '--deterministic'
+assert_contains 'passes --new-key' "$args" '--new-key'
+assert_contains 'passes --no-api-key' "$args" '--no-api-key'
+assert_contains 'passes --retune' "$args" '--retune'
+assert_contains 'passes --open' "$args" '--open'
+
+path="$(new_config "$minimal_yaml")"
+run_launcher "$path"
+args="$(stub_args)"
+assert_not_contains 'omits --preset when absent' "$args" '--preset'
+assert_not_contains 'omits --parallel when absent' "$args" '--parallel'
+assert_not_contains 'omits --turbo when absent' "$args" '--turbo'
+assert_not_contains 'omits --restart when absent' "$args" '--restart'
+assert_not_contains 'omits --plan when absent' "$args" '--plan'
+
+# restart skips the already-running check: the stub's status snapshot reports a
+# loaded, ready model, so without restart the launcher would stop at the
+# check; with restart it must pass --restart so strata does the restart itself.
+export STRATA_STUB_STATUS_JSON='{"snapshot":{"model":{"loaded":true},"instance":{"state":"ready"}}}'
+
+# Sanity: with the stub reporting a running model and neither restart nor plan,
+# the launcher stops at the check without launching (this is what makes the two
+# tests below meaningful).
+config='{"model":"q2_0","context":"256k"}'
+path="$(new_config "$config")"
+run_launcher "$path"
+if [[ "$(stub_launch_count)" == "0" ]]; then
+    ok 'already-running check stops the launch without restart/plan'
+else
+    bad 'already-running check stops the launch without restart/plan' "launch count: $(stub_launch_count)"
+fi
+
+config='{"model":"q2_0","context":"256k","restart":true}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_contains 'launches with --restart when already running' "$(stub_args)" '--restart'
+
+# plan also skips the check and passes --plan.
+config='{"model":"q2_0","context":"256k","plan":true}'
+path="$(new_config "$config")"
+run_launcher "$path"
+assert_contains 'launches with --plan when already running' "$(stub_args)" '--plan'
+unset STRATA_STUB_STATUS_JSON
+
 # --- Context: Environment variables from config ----------------------------
 
 printf ' Context: Environment variables from config\n'

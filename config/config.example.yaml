@@ -22,3 +22,8 @@ preWarm: true
 env:
   STRATA_ENGINE_BACKEND: hip-rdna2
   STRATA_RDNA2_PERF: '0'
+
+# Every other `strata launch` parameter is available as an optional field too
+# (preset, modelPath, parallel, drafting, thinking, effort, backend, tune,
+# turbo, restart, plan, ...); see the README's config-parameter table for the
+# full inventory.

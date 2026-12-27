@@ -137,9 +137,25 @@ def stringify(value):
     return str(value)
 
 SCALARS = (
-    "model", "context", "access", "listen", "port",
-    "apiKeyEnv", "apiKey", "family", "savePreset",
-    "noTui", "yes", "gpu", "kv", "mtp", "vision", "preWarm",
+    # required
+    "model", "context",
+    # extra-logic fields (own blocks in the script below)
+    "apiKeyEnv", "apiKey", "noTui", "gpu", "preWarm",
+    # value fields (add_value below)
+    "preset", "modelPath", "customLabel", "family", "savePreset", "dataDir",
+    "enginePath", "packPath", "expertVram", "dflyModel", "draftTokens",
+    "kv", "visionMode", "vision", "mtp", "drafting", "draft",
+    "draftVocab", "splitEngine", "thinking", "effort", "loop",
+    "ple", "tier", "vramBudgetGib", "ramBudgetGib",
+    "expertSkip", "cpuCoexec", "backend", "gpuRoles",
+    "tune", "poolCores", "parallel",
+    "access", "listen", "port", "feed", "output",
+    # boolean fields (add_flag below)
+    "yes", "residentExperts", "moveData", "turboSsd",
+    "tuneAllowSmall", "turbo", "turboMax", "fastKernels",
+    "deterministic", "newKey", "noApiKey", "retune",
+    "restart", "open", "plan",
+    # engine settings (handed to the engine through --set KEY=VALUE)
     "kv-resident", "expert-cache", "prefill",
     "spec", "spec-min-p", "vram-reserve-mib",
 )
@@ -667,18 +683,10 @@ fi
 
 arguments=(launch --model "$(cfg_get model)" --context "$(cfg_get context)")
 
-access="$(cfg_get access)"
-if [[ -n "$access" ]]; then
-    arguments+=(--access "$access")
-fi
-listen="$(cfg_get listen)"
-if [[ -n "$listen" ]]; then
-    arguments+=(--listen "$listen")
-fi
-port="$(cfg_get port)"
-if [[ -n "$port" ]]; then
-    arguments+=(--port "$port")
-fi
+# Fields with extra logic stay in their own blocks (the API key never touches
+# the command line, noTui obeys the --console switch, gpu resolves names to
+# card numbers); every other optional parameter lives in the passthrough lists
+# further down.
 
 # API key: handed to strata via --api-key-env so the key never appears in the
 # process command line (which is readable by every process on the machine).
@@ -694,20 +702,10 @@ elif [[ -n "$api_key" ]]; then
     arguments+=(--api-key-env STRATA_API_KEY)
 fi
 
-family="$(cfg_get family)"
-if [[ -n "$family" ]]; then
-    arguments+=(--family "$family")
-fi
-save_preset="$(cfg_get savePreset)"
-if [[ -n "$save_preset" ]]; then
-    arguments+=(--save-preset "$save_preset")
-fi
+# noTui: the --console switch forces it off regardless of the config.
 no_tui="$(cfg_get noTui)"
 if [[ "$no_tui" == "true" && $console -eq 0 ]]; then
     arguments+=(--no-tui)
-fi
-if [[ "$(cfg_get yes)" == "true" ]]; then
-    arguments+=(--yes)
 fi
 gpu="$(cfg_get gpu)"
 if [[ -n "$gpu" ]]; then
@@ -716,18 +714,84 @@ if [[ -n "$gpu" ]]; then
     fi
     arguments+=(--gpu "$gpu")
 fi
-kv="$(cfg_get kv)"
-if [[ -n "$kv" ]]; then
-    arguments+=(--kv "$kv")
-fi
-mtp="$(cfg_get mtp)"
-if [[ -n "$mtp" ]]; then
-    arguments+=(--mtp "$mtp")
-fi
-vision="$(cfg_get vision)"
-if [[ -n "$vision" ]]; then
-    arguments+=(--vision "$vision")
-fi
+
+# Every other optional `strata launch` parameter lives in the two lists below.
+# Value fields are passed straight through when present and non-empty; boolean
+# fields add their flag when true. The README's config-parameter table carries
+# the full inventory.
+
+# Value-valued fields: config field, then strata flag (without its -- prefix).
+add_value() { # add_value <config-field> <strata-flag>
+    local value
+    value="$(cfg_get "$1")"
+    if [[ -n "$value" ]]; then
+        arguments+=("--$2" "$value")
+    fi
+}
+# what to run
+add_value preset preset                  # start from a saved preset
+add_value modelPath model-path           # use model files you already have
+add_value customLabel custom-label       # name for --model-path builds
+add_value family family                  # the model family when several offer the size
+add_value savePreset save-preset         # save these choices under this name
+add_value dataDir data-dir               # where downloaded model files are stored
+# engine picks and speed
+add_value enginePath engine-path         # hy4-flash: locally built engine
+add_value packPath pack-path             # hy4-flash: prepared pack
+add_value expertVram expert-vram         # hy4-flash: resident GPU expert budget (GiB)
+add_value dflyModel dfly-model           # hy4-flash: external DFly2.1 draft GGUF
+add_value draftTokens draft-tokens       # hy4-flash: speculative tokens per verify window
+add_value kv kv                          # conversation memory format
+add_value visionMode vision-mode         # where the picture encoder runs (cpu|gpu)
+add_value vision vision                  # picture reading (on, off, cpu or gpu)
+add_value mtp mtp                        # the draft layer that makes answers faster
+add_value drafting drafting              # which drafter guesses words ahead
+add_value draft draft                    # Inkling-2-Mini: ask for the DFlash 2 drafter
+add_value draftVocab draft-vocab         # which tokens the drafter may guess
+add_value splitEngine split-engine       # NVIDIA: split every layer across cards
+add_value thinking thinking              # Ling-3.2-Air: think before answering
+add_value effort effort                  # Qwen4-35B-A3B: how hard it thinks
+add_value loop loop                      # Qwen4-35B-A3B: looped transformer loops
+add_value ple ple                        # Qwen4-35B-A3B: PLE n-gram table
+add_value tier tier                      # Ling-3.2-Air: where its experts live
+add_value vramBudgetGib vram-budget-gib  # Ling-3.2-Air: VRAM cap (GiB)
+add_value ramBudgetGib ram-budget-gib    # Ling-3.2-Air: RAM cap (GiB)
+add_value expertSkip expert-skip         # Ling-3.2-Air: skip low-weight experts
+add_value cpuCoexec cpu-coexec           # Ling-3.2-Air: CPU threads on off-card experts
+add_value backend backend                # nvidia|amd|intel|auto on multi-make PCs
+add_value gpuRoles gpu-roles             # per-card roles, e.g. 1=main,0=helper
+add_value tune tune                      # quick|thorough|skip
+add_value poolCores pool-cores           # pin CPU workers to logical processors
+add_value parallel parallel              # requests answered at the same time
+# serving
+add_value access access                  # local|lan|address|cloudflare|tailscale
+add_value listen listen                  # serve on this one address
+add_value port port                      # port (default 8080)
+add_value feed feed                      # signed update feed (engine downloads)
+add_value output output                  # human|json
+
+# Boolean fields: the flag is added when the field is true. The flag is given
+# without its -- prefix.
+add_flag() { # add_flag <config-field> <strata-flag>
+    if [[ "$(cfg_get "$1")" == "true" ]]; then
+        arguments+=("--$2")
+    fi
+}
+add_flag yes yes                          # do not ask questions
+add_flag residentExperts resident-experts # hy4-flash: split trunk experts across GPU and RAM
+add_flag moveData move-data               # with data-dir: move the models you already have
+add_flag turboSsd turbo-ssd               # Ling-3.2-Air tier C: faster cold expert reads
+add_flag tuneAllowSmall tune-allow-small  # let the tuner try answer-changing settings
+add_flag turbo turbo                      # Inkling-2-Mini: skip least-relevant experts
+add_flag turboMax turbo-max               # like turbo, skips more
+add_flag fastKernels fast-kernels         # Inkling-2-Mini: whole fast kernel set
+add_flag deterministic deterministic      # same prompt+settings -> same answer
+add_flag newKey new-key                   # make a new API key
+add_flag noApiKey no-api-key              # share beyond this computer without a key
+add_flag retune retune                    # measure again even when already tuned
+add_flag restart restart                  # stop a running instance and start these choices
+add_flag open open                        # open the server page once serving
+add_flag plan plan                        # show what would happen and exit
 
 # Advanced engine settings: handed to the engine through the CLI's --set
 # KEY=VALUE passthrough. Only passed when the key is present in the config.
@@ -754,25 +818,30 @@ if [[ $dry_run -eq 1 ]]; then
 fi
 
 # Determine the server URL for status checks and monitor attachment.
-warmup_port="$port"
+warmup_port="$(cfg_get port)"
 if [[ -z "$warmup_port" ]]; then
     warmup_port=8080
 fi
 server_url="http://localhost:$warmup_port"
+listen="$(cfg_get listen)"
 if [[ -n "$listen" ]]; then
     server_url="http://$listen:$warmup_port"
 fi
 
-# Check if the model is already running before launching.
-if test_model_is_running "$server_url"; then
-    # Model is already running.
-    if [[ $console -eq 1 ]]; then
-        echo "Model is already running. Attaching to console..."
-        strata monitor --url "$server_url"
-        exit 0
-    else
-        echo "Model is already running at $server_url"
-        exit 0
+# Check if the model is already running before launching. A config that sets
+# `restart` or `plan` skips the check: --restart stops the running instance and
+# starts these choices itself; --plan exits before serving anything.
+if [[ "$(cfg_get restart)" != "true" && "$(cfg_get plan)" != "true" ]]; then
+    if test_model_is_running "$server_url"; then
+        # Model is already running.
+        if [[ $console -eq 1 ]]; then
+            echo "Model is already running. Attaching to console..."
+            strata monitor --url "$server_url"
+            exit 0
+        else
+            echo "Model is already running at $server_url"
+            exit 0
+        fi
     fi
 fi
 
@@ -798,6 +867,11 @@ rc=$?
 set -e
 
 if [[ $rc -eq 0 ]]; then
+    # --plan only showed what would happen; nothing is serving, so there is
+    # nothing to attach to and nothing to pre-warm.
+    if [[ "$(cfg_get plan)" == "true" ]]; then
+        exit 0
+    fi
     # If --console is passed, attach to the monitor after successful launch.
     if [[ $console -eq 1 ]]; then
         echo "Attaching to the model's console..."
