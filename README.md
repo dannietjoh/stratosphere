@@ -85,7 +85,7 @@ equivalent of PowerShell's `-DryRun`.
 | `spec-min-p` | No | `--set spec-min-p=…` |
 | `vram-reserve-mib` | No | `--set vram-reserve-mib=…` |
 | `env` | No | Environment variables to set before launch (see below) |
-| `images` | No | Persisted into the installed run config before launch — the image-generation route (see [Image generation](#image-generation)) |
+| `images` | No | Persisted into the installed run config before launch — the legacy built-in image route (see [Image generation](#image-generation)) |
 
 ### GPU selection
 
@@ -156,18 +156,57 @@ through the CLI's `--set KEY=VALUE` passthrough (e.g. `spec` becomes
 
 ### Image generation
 
-The optional `images` parameter is a JSON object describing Strata's image
-generation route (`POST /v1/images/generations`). `strata launch` regenerates
-the private launch config from the model's *installed run config* on every
-launch, so a section that lives only in the launch config is dropped by the
-next restart. The launcher therefore persists the section declared here into
-the installed run config — `%LOCALAPPDATA%\Strata\install\strata-<family>-<model>.json`
-on Windows, `$XDG_DATA_HOME/strata/install/strata-<family>-<model>.json` on
-Linux/macOS (override with `STRATA_INSTALL_DIR`) — before launching, and every
-generated launch config inherits it. `family` is required when `images` is
-declared. The sync is idempotent and only runs on real launches (never with
-`-Stop` or `-DryRun`); a config that declares no `images` section leaves the
-installed run config untouched.
+Two routes run the same Qwen-Image model through the same pinned `sd-cli`
+build (`POST /v1/images/generations`, OpenAI shape):
+
+- **Standalone image server (recommended)** — `image-server/`: its own port,
+  its own one-job queue and GPU pin, completely apart from the chat server.
+- **Built-in route (legacy)** — the chat server's own image route, enabled by
+  the `images` config parameter below. Superseded by the standalone server,
+  which removes the chat/image queue coupling; kept here for existing configs.
+
+#### Standalone image server (recommended)
+
+Strata's built-in image route shares one queue with the chat server — an image
+job takes the service's turn, so chat waits for it and the other way round.
+The `image-server/` directory holds a small standalone OpenAI-compatible image
+server that runs the same Qwen-Image model on its own port (**18082**), its own
+GPU pin and its own one-job queue, completely apart from the chat server:
+image jobs never touch it. See [image-server/README.md](image-server/README.md)
+for the config, the endpoints and the tests.
+
+- Start: `image-server\image-server.ps1` (or `image-server.sh`); the directory
+  is commonly added to `$PATH`, so the script resolves by name. Stop with
+  `image-server.ps1 -Stop`. Port, GPU pin and limits come from
+  `config\image-server.yaml` (committed; `image-server.example.yaml` is the
+  template).
+- Health: `GET http://127.0.0.1:18082/health` (no auth) reports busy/queued
+  and totals. Callers health-check before sending and handle the queue
+  request-side; an agent finding the server down may start it itself and poll
+  `/health` until ready (capped) — the recipe is in the example agent below.
+
+An example agent integration ships with the server: `.opencode/agents/image.md`
+defines an `image` subagent that drives the HTTP API directly — no wrapper
+script. Open this directory in OpenCode and delegate image work to it; the file
+doubles as a worked example of the recipe (request shape, starting the server,
+saving, verification, failure behaviour). The same recipe works from any agent
+or script with shell access.
+
+#### Built-in route (legacy)
+
+The optional `images` parameter is a JSON object describing Strata's built-in
+image generation route — the chat server's own `POST /v1/images/generations`.
+`strata launch` regenerates the private launch config from the model's
+*installed run config* on every launch, so a section that lives only in the
+launch config is dropped by the next restart. The launcher therefore persists
+the section declared here into the installed run config —
+`%LOCALAPPDATA%\Strata\install\strata-<family>-<model>.json` on Windows,
+`$XDG_DATA_HOME/strata/install/strata-<family>-<model>.json` on Linux/macOS
+(override with `STRATA_INSTALL_DIR`) — before launching, and every generated
+launch config inherits it. `family` is required when `images` is declared. The
+sync is idempotent and only runs on real launches (never with `-Stop` or
+`-DryRun`); a config that declares no `images` section leaves the installed run
+config untouched.
 
 The section itself is produced by Strata's image installer
 (`terminal/tools/image/install.py` in the Strata repository); copy it into the
@@ -205,25 +244,8 @@ Notes:
   order, but if diffusion lands on the wrong card, set `gpu` to the explicit
   Vulkan index (`vulkaninfo --summary` lists it).
 - `gpu_policy: "keep"` never unloads the chat engine's card — required when a
-  second card runs the chat model.
-
-### Standalone image server
-
-Strata's built-in image route shares one queue with the chat server — an image
-job takes the service's turn, so chat waits for it and the other way round. The
-`image-server/` directory holds a small standalone OpenAI-compatible image
-server that runs the same Qwen-Image model on its own port, its own GPU pin and
-its own one-job queue, completely apart from the chat server: image jobs never
-touch it. Start it with `image-server\image-server.ps1` (or `image-server.sh`);
-see [image-server/README.md](image-server/README.md) for the config, the
-endpoints and the tests.
-
-An example agent integration ships with the server: `.opencode/agents/image.md`
-defines an `image` subagent that drives the HTTP API directly — no wrapper
-script. Open this directory in OpenCode and delegate image work to it; the file
-doubles as a worked example of the recipe (request shape, saving, verification,
-failure behaviour). The same recipe works from any agent or script with shell
-access.
+  second card runs the chat model. The standalone server has no `gpu_policy`:
+  the chat engine is simply never involved.
 
 ### Environment variables
 

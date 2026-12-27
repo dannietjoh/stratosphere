@@ -35,8 +35,12 @@ client timeout to queue-wait + generation (the server kills a single job at
 
 ## Workflow
 
-1. Check the server with `GET /health`. If it is down, report "start the image
-   server (`image-server\image-server.ps1`)" and stop — do not retry endlessly.
+1. Check the server with `GET /health`. If it is down, you may start it
+   yourself — `image-server.ps1` is commonly on `$PATH` (refresh `$env:Path`
+   from the registry if your shell predates the edit):
+   `Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Get-Command 'image-server.ps1').Source -WindowStyle Hidden`,
+   then poll `/health` until ready (capped — the model load takes a while). If
+   it won't start, report and stop — do not retry endlessly.
    Queue handling is the caller's job (the API is synchronous; the server
    queues behind its one-job lock): if `busy` is true, wait a few seconds and
    re-check (capped) before sending rather than stacking another request.
