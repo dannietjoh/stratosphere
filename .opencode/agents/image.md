@@ -29,21 +29,28 @@ the recipe below is the integration.
 | `steps` | default 8 (the model card's count) |
 | `response_format` | `b64_json` (default) or `url` |
 
-Timing: ~30 s for 512×512 at 8 steps; larger images take longer. Use a generous
-client timeout — the server kills a job at `timeout_s` (default 900).
+Timing: ~30 s for 512×512 at 8 steps; larger images take longer. Size the
+client timeout to queue-wait + generation (the server kills a single job at
+`timeout_s`, default 900) — a too-short timeout turns a queue into a failure.
 
 ## Workflow
 
 1. Check the server with `GET /health`. If it is down, report "start the image
    server (`image-server\image-server.ps1`)" and stop — do not retry endlessly.
+   Queue handling is the caller's job (the API is synchronous; the server
+   queues behind its one-job lock): if `busy` is true, wait a few seconds and
+   re-check (capped) before sending rather than stacking another request.
 2. POST the job; the answer carries `data[]` (b64 or url), `seed`, and a
    `server` timing object.
-3. Save the PNG into the workspace path the task names (decode the b64, or
+3. On a client timeout, do not blind-resend: the server finishes the job even
+   when the response write fails. Poll `/health` until idle, then take the
+   newest file from the config's `out_dir` instead of burning the GPU twice.
+4. Save the PNG into the workspace path the task names (decode the b64, or
    download the url). The server's own store is a temp folder keeping only the
    newest `keep_files` — copy the image out immediately.
-4. Verify the saved file is a PNG (magic bytes `89 50 4E 47`, sane size) before
+5. Verify the saved file is a PNG (magic bytes `89 50 4E 47`, sane size) before
    reporting.
-5. Report: path, seed, size, and the job's seconds/steps.
+6. Report: path, seed, size, and the job's seconds/steps.
 
 ## Limits
 
