@@ -218,6 +218,13 @@ touch it. Start it with `image-server\image-server.ps1` (or `image-server.sh`);
 see [image-server/README.md](image-server/README.md) for the config, the
 endpoints and the tests.
 
+An example agent integration ships with the server: `.opencode/agents/image.md`
+defines an `image` subagent that drives the HTTP API directly — no wrapper
+script. Open this directory in OpenCode and delegate image work to it; the file
+doubles as a worked example of the recipe (request shape, saving, verification,
+failure behaviour). The same recipe works from any agent or script with shell
+access.
+
 ### Environment variables
 
 The optional `env` parameter is a JSON object whose keys are environment variable names and whose values are the values to set. They are applied to the `strata` process before it starts:
