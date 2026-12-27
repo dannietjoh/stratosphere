@@ -430,7 +430,7 @@ class ImageServer:
         self.cfg = dict(cfg)
         self.model = self.cfg.get("model_name") or DEFAULT_MODEL
         out = self.cfg.get("out_dir")
-        self.dir = Path(out) if out else Path(tempfile.mkdtemp(prefix="strata-images-standalone-"))
+        self.dir = Path(out) if out else Path(tempfile.mkdtemp(prefix="stratosphere-images-"))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.keep_files = int(self.cfg.get("keep_files") or 64)
         self.lock = threading.Lock()              # one sd-cli at a time
