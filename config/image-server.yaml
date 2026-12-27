@@ -15,5 +15,5 @@ max_side: 2048
 steps: 8
 timeout_s: 900
 keep_files: 64
-out_dir: 'C:\Users\danie\AppData\Local\Temp\strata-images-standalone'
+out_dir: 'C:\Users\danie\AppData\Local\Temp\stratosphere-images'
 flatten: true
