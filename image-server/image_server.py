@@ -687,6 +687,20 @@ def pid_file(cfg: dict) -> Path:
     return Path(tempfile.gettempdir()) / "strata-image-server" / f"{cfg.get('port') or 18082}.pid"
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    # A client that vanishes while its keep-alive connection is still open —
+    # its process exits, the OS resets the socket — surfaces as
+    # ConnectionResetError or BrokenPipeError in the handler thread, either
+    # while waiting for the next request line or while writing a finished
+    # job's response back. That is ordinary client-disconnect noise, not a
+    # server fault: stay quiet about it. Everything else still prints.
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def main(argv=None) -> int:
     default_cfg = Path(__file__).resolve().parent.parent / "config" / "image-server.yaml"
     ap = argparse.ArgumentParser(description="Standalone Qwen-Image image server (sd-cli), apart from the "
@@ -709,7 +723,7 @@ def main(argv=None) -> int:
     host = str(cfg.get("host") or "0.0.0.0")
     port = int(cfg.get("port") or 18082)
     try:
-        httpd = ThreadingHTTPServer((host, port), Handler)
+        httpd = QuietThreadingHTTPServer((host, port), Handler)
     except OSError as e:
         print(f"[image-server] cannot listen on {host}:{port}: {e}", file=sys.stderr, flush=True)
         return 2

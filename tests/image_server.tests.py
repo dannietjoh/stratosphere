@@ -4,6 +4,8 @@ stage-time parsing, the PNG flatten (pure stdlib), the stored-file retention and
 Run standalone:  python tests/image_server.tests.py
 (The repo's Pester runner picks it up through tests/image-server.tests.ps1.)
 """
+import contextlib
+import io
 import json
 import os
 import struct
@@ -452,6 +454,35 @@ class LoadConfigTests(unittest.TestCase):
         p.write_text("x: 'oops\n", encoding="utf-8")
         with self.assertRaises(SystemExit):
             isrv.load_config(str(p))
+
+
+class DisconnectNoiseTests(unittest.TestCase):
+    """A client that vanishes on its keep-alive connection must not print a traceback."""
+
+    def _handle_error_output(self, exc):
+        srv = isrv.QuietThreadingHTTPServer(("127.0.0.1", 0), isrv.Handler)
+        buf = io.StringIO()
+        try:
+            try:
+                raise exc
+            except type(exc):
+                with contextlib.redirect_stderr(buf):
+                    srv.handle_error(None, ("127.0.0.1", 50000))
+        finally:
+            srv.server_close()
+        return buf.getvalue()
+
+    def test_connection_reset_is_silent(self):
+        out = self._handle_error_output(ConnectionResetError(10054, "forced close by the client"))
+        self.assertEqual("", out)
+
+    def test_broken_pipe_is_silent(self):
+        out = self._handle_error_output(BrokenPipeError(32, "broken pipe"))
+        self.assertEqual("", out)
+
+    def test_other_errors_still_print(self):
+        out = self._handle_error_output(ValueError("boom"))
+        self.assertIn("boom", out)
 
 
 if __name__ == "__main__":
